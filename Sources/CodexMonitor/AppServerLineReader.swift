@@ -8,7 +8,10 @@ struct AppServerLineReader {
     private var position = 0
     private var count = 0
 
-    init(handle: FileHandle) {
+    private let maximumLength: Int
+
+    init(handle: FileHandle, maximumLength: Int = 2 * 1_048_576) {
+        self.maximumLength = maximumLength
         self.handle = handle
     }
 
@@ -36,6 +39,9 @@ struct AppServerLineReader {
             }
 
             let end = buffer[position..<count].firstIndex(of: 0x0a) ?? count
+            guard end - position <= maximumLength - line.count else {
+                throw CocoaError(.fileReadTooLarge)
+            }
             line.append(contentsOf: buffer[position..<end])
             position = end
 

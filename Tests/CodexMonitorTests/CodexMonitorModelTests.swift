@@ -526,32 +526,17 @@ final class CodexMonitorModelTests: XCTestCase {
     }
 
     func testRateLimitEventWinsOverOlderReadAlreadyInFlight() async {
-        let eventStreamRequested = expectation(description: "Rate-limit event stream requested")
-        let firstReadStarted = expectation(description: "First rate-limit read started")
+        let started = expectation(description: "First read started")
         let reader = MockRateLimitsReader(
-            results: [
-                .success(Self.accountSnapshot(usedPercent: 25))
-            ],
-            eventStreamRequested: eventStreamRequested,
-            firstReadStarted: firstReadStarted
+            results: [.success(Self.accountSnapshot(usedPercent: 25))],
+            firstReadStarted: started
         )
         let model = CodexMonitorModel(codexClient: reader, codexUsageReader: MockUsageSummaryReader())
-        defer { model.stop() }
-        let eventPublished = expectation(description: "Rate-limit event published")
-        var cancellable: AnyCancellable?
-        cancellable = model.$codexSnapshot.sink { snapshot in
-            if snapshot?.primary?.remainingPercent == 11 {
-                eventPublished.fulfill()
-            }
-        }
-        defer { cancellable?.cancel() }
-
-        model.start()
-        await fulfillment(of: [eventStreamRequested, firstReadStarted], timeout: 1)
-        await reader.emitRateLimitUpdate(Self.snapshot(usedPercent: 89))
-        await fulfillment(of: [eventPublished], timeout: 1)
+        let request = Task { await model.refresh() }
+        await fulfillment(of: [started], timeout: 2)
+        model.receive(.limits(Self.snapshot(usedPercent: 89)))
         await reader.resumeFirstRead()
-        await Task.yield()
+        await request.value
 
         XCTAssertEqual(model.codexSnapshot?.primary?.remainingPercent, 11)
         XCTAssertEqual(model.menuBarTitle.providers.first?.primary, "11%")
@@ -682,6 +667,7 @@ final class CodexMonitorModelTests: XCTestCase {
         )
 
         let locator = CodexBinaryLocator(
+            verify: { _ in true },
             applicationURLProvider: { appURL },
             fallbackPaths: []
         )
@@ -720,6 +706,7 @@ final class CodexMonitorModelTests: XCTestCase {
         )
 
         let locator = CodexBinaryLocator(
+            verify: { _ in true },
             applicationURLProvider: { nil },
             fallbackPaths: [serverURL.path]
         )
@@ -788,8 +775,8 @@ private actor MockRateLimitsReader: CodexAccountReading {
     private let eventStreamRequested: XCTestExpectation?
     private let rateLimitRead: XCTestExpectation?
     private let firstReadStarted: XCTestExpectation?
-    private let eventStream: AsyncStream<RateLimitsSnapshot>
-    private let eventContinuation: AsyncStream<RateLimitsSnapshot>.Continuation
+    private let eventStream: AsyncStream<AccountEvent>
+    private let eventContinuation: AsyncStream<AccountEvent>.Continuation
     private var firstReadContinuation: CheckedContinuation<Void, Never>?
     private var shouldSuspendFirstRead: Bool
     private(set) var rateLimitReadCount = 0
@@ -806,7 +793,7 @@ private actor MockRateLimitsReader: CodexAccountReading {
         self.firstReadStarted = firstReadStarted
         self.shouldSuspendFirstRead = firstReadStarted != nil
 
-        var continuation: AsyncStream<RateLimitsSnapshot>.Continuation!
+        var continuation: AsyncStream<AccountEvent>.Continuation!
         self.eventStream = AsyncStream { continuation = $0 }
         self.eventContinuation = continuation
     }
@@ -825,13 +812,13 @@ private actor MockRateLimitsReader: CodexAccountReading {
         return try result.get()
     }
 
-    func rateLimitUpdateEvents() async -> AsyncStream<RateLimitsSnapshot> {
+    func rateLimitUpdateEvents() async -> AsyncStream<AccountEvent> {
         eventStreamRequested?.fulfill()
         return eventStream
     }
 
     func emitRateLimitUpdate(_ snapshot: RateLimitsSnapshot) {
-        eventContinuation.yield(snapshot)
+        eventContinuation.yield(.limits(snapshot))
     }
 
     func resumeFirstRead() {

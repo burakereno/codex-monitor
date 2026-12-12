@@ -79,6 +79,27 @@ enum UpdateSecurity {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    private static let failureKey = "CodexMonitorInstallFailed"
+
+    static func consumeInstallFailure() -> Bool {
+        let failed = UserDefaults.standard.bool(forKey: failureKey)
+        if failed { UserDefaults.standard.removeObject(forKey: failureKey) }
+        return failed
+    }
+
+    // Only acknowledge our own bundle after AppKit has installed the status item.
+    static func confirmStartup() {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "--codex-monitor-update"), args.indices.contains(i + 1),
+              let id = UUID(uuidString: args[i + 1]),
+              let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String else { return }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("codex-monitor-update-\(id.uuidString)", isDirectory: true)
+        let launchConfirmation = directory.appendingPathComponent("ready")
+        let receipt = "\(ProcessInfo.processInfo.processIdentifier)\n\(version)\n\(Bundle.main.bundlePath)\n"
+        try? receipt.write(to: launchConfirmation, atomically: true, encoding: .utf8)
+    }
+
     static func launchInstaller(
         parentPID: Int32,
         dmgURL: URL,
@@ -110,6 +131,7 @@ enum UpdateSecurity {
             burakTeamIdentifier,
             expectedSHA256,
             workDirectory.path,
+            failureKey,
         ]
         try process.run()
     }
@@ -129,45 +151,55 @@ enum UpdateSecurity {
     EXPECTED_SHA256="$9"
     shift 9
     WORK_DIR="$1"
+    FAILURE_KEY="$2"
+    UPDATE_ID="${WORK_DIR##*/codex-monitor-update-}"
 
     LOG="$WORK_DIR/install.log"
     MOUNT_POINT="$WORK_DIR/mount"
     TARGET_PARENT="$(/usr/bin/dirname "$TARGET")"
-    STAGED_APP="$TARGET_PARENT/.$EXECUTABLE_NAME.update.$$"
-    BACKUP_APP="$TARGET_PARENT/.$EXECUTABLE_NAME.previous.$$"
+    STAGED_APP="$TARGET_PARENT/.$EXECUTABLE_NAME.update.$UPDATE_ID.app"
+    BACKUP_APP="$TARGET_PARENT/.$EXECUTABLE_NAME.previous.$UPDATE_ID"
     MOUNT_ATTACHED=0
+    INSTALLED=0
+    BACKED_UP=0
 
     exec >"$LOG" 2>&1
 
     cleanup_mount() {
         if [ "$MOUNT_ATTACHED" = "1" ]; then
-            /usr/bin/hdiutil detach "$MOUNT_POINT" -quiet -force 2>/dev/null || true
+            /usr/bin/hdiutil detach "$MOUNT_POINT" -quiet -force 2>/dev/null || return 1
             MOUNT_ATTACHED=0
         fi
         /bin/rmdir "$MOUNT_POINT" 2>/dev/null || true
     }
 
-    restore_backup() {
-        if [ -d "$BACKUP_APP" ]; then
-            /bin/rm -rf "$TARGET"
-            /bin/mv "$BACKUP_APP" "$TARGET" 2>/dev/null || true
-        fi
-    }
-
-    rollback() {
+    cleanup() {
         cleanup_mount
         /bin/rm -rf "$STAGED_APP"
-        restore_backup
-        if [ -d "$TARGET" ]; then
-            /usr/bin/open "$TARGET" 2>/dev/null || true
-        fi
+        /bin/rm -f "$DMG"
+        if [ "$MOUNT_ATTACHED" = "0" ]; then /bin/rm -rf "$WORK_DIR"; fi
     }
+    trap cleanup EXIT
 
+    rollback() {
+        trap - HUP INT TERM
+        /usr/bin/defaults write "$EXPECTED_BUNDLE_ID" "$FAILURE_KEY" -bool true || true
+        if [ "$BACKED_UP" = "1" ]; then
+            if [ "$INSTALLED" = "1" ]; then
+                /bin/mv "$TARGET" "$STAGED_APP" || exit 1
+            fi
+            # Never remove the previous version when restoring it fails.
+            [ ! -e "$TARGET" ] || exit 1
+            /bin/mv "$BACKUP_APP" "$TARGET" || exit 1
+        fi
+        if [ -d "$TARGET" ]; then /usr/bin/open "$TARGET" || true; fi
+        exit 1
+    }
     fail() {
         echo "[install] error: $*"
         rollback
-        exit 1
     }
+    trap 'fail "interrupted"' HUP INT TERM
 
     verify_app() {
         local app="$1"
@@ -218,30 +250,36 @@ enum UpdateSecurity {
     SOURCE_APP="$MOUNT_POINT/$APP_BUNDLE_NAME"
     verify_app "$SOURCE_APP"
 
-    /bin/rm -rf "$STAGED_APP" "$BACKUP_APP"
+    [ ! -e "$STAGED_APP" ] && [ ! -e "$BACKUP_APP" ] || fail "staging path occupied"
     /usr/bin/ditto "$SOURCE_APP" "$STAGED_APP" || fail "could not stage app"
     verify_app "$STAGED_APP"
 
-    if [ -d "$TARGET" ]; then
-        /bin/mv "$TARGET" "$BACKUP_APP" || fail "could not create backup"
-    fi
+    [ -d "$TARGET" ] || fail "installed app missing"
+    /bin/mv "$TARGET" "$BACKUP_APP" || fail "could not create backup"
+    BACKED_UP=1
     /bin/mv "$STAGED_APP" "$TARGET" || fail "could not install staged app"
+    INSTALLED=1
 
-    /usr/bin/open "$TARGET" || fail "could not request app launch"
+    /usr/bin/open -n "$TARGET" --args --codex-monitor-update "$UPDATE_ID" || fail "launch failed"
     LAUNCHED=0
-    for _ in $(/usr/bin/seq 1 100); do
-        if /usr/bin/pgrep -x "$EXECUTABLE_NAME" >/dev/null 2>&1; then
-            LAUNCHED=1
-            break
+    for _ in $(/usr/bin/seq 1 200); do
+        if [ -f "$WORK_DIR/ready" ]; then
+            { read -r pid; IFS= read -r version; IFS= read -r path; } < "$WORK_DIR/ready"
+            if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ "$version" = "$EXPECTED_VERSION" ] &&
+                [ "$path" = "$TARGET" ] && /bin/kill -0 "$pid" 2>/dev/null; then
+                /bin/sleep 1
+                /bin/kill -0 "$pid" 2>/dev/null || break
+                LAUNCHED=1
+                break
+            fi
         fi
         /bin/sleep 0.1
     done
-    [ "$LAUNCHED" = "1" ] || fail "new app did not launch"
-
+    [ "$LAUNCHED" = "1" ] || fail "startup confirmation missing"
+    trap - HUP INT TERM
     /bin/rm -rf "$BACKUP_APP"
-    cleanup_mount
-    /bin/rm -f "$DMG"
-    /bin/rm -rf "$WORK_DIR"
+    trap - EXIT
+    cleanup
     exit 0
     """#
 }

@@ -1,8 +1,10 @@
 import AppKit
+import Security
 import Foundation
 
 enum CodexAppServerError: LocalizedError {
     case codexBinaryNotFound
+    case invalidBinary
     case launchFailed(String)
     case timeout
     case missingRateLimits
@@ -12,22 +14,24 @@ enum CodexAppServerError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .codexBinaryNotFound:
-            return "Codex CLI bulunamadi."
+            return "Install Codex to see your limits."
+        case .invalidBinary:
+            return "Couldn’t verify the Codex CLI. Reinstall Codex or check its permissions."
         case .launchFailed(let message):
-            return "Codex app-server baslatilamadi: \(message)"
+            return "Couldn’t start Codex. \(message)"
         case .timeout:
-            return "Codex app-server yanit vermedi."
+            return "Codex didn’t respond. Try refreshing."
         case .missingRateLimits:
-            return "Codex limit verisi okunamadi."
+            return "Codex didn’t return usage limits."
         case .authenticationRequired:
-            return "Codex oturumu yenilenemedi. Codex uygulamasinda tekrar giris yapip Refresh'e basin."
+            return "Sign in to Codex again, then click Refresh."
         case .serverError(let message):
             return message
         }
     }
 
     static func fromRPCError(_ error: [String: Any]) -> CodexAppServerError {
-        let message = error["message"] as? String ?? "Codex limit verisi okunamadi."
+        let message = error["message"] as? String ?? "Couldn’t read Codex limits."
         let authenticationPattern = #"(?i)\b401\b|\bunauthorized\b|\bnot logged in\b|\bnot authenticated\b"#
         if message.range(of: authenticationPattern, options: .regularExpression) != nil {
             return .authenticationRequired
@@ -36,14 +40,16 @@ enum CodexAppServerError: LocalizedError {
     }
 }
 
-struct CodexBinaryLocator: @unchecked Sendable {
-    private let fileManager: FileManager
-    private let applicationURLProvider: () -> URL?
+struct CodexBinaryLocator: Sendable {
+    private let isExecutable: @Sendable (String) -> Bool
+    private let applicationURLProvider: @Sendable () -> URL?
     private let fallbackPaths: [String]
+    private let verify: @Sendable (URL) -> Bool
 
     init(
-        fileManager: FileManager = .default,
-        applicationURLProvider: @escaping () -> URL? = {
+        isExecutable: @escaping @Sendable (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
+        verify: @escaping @Sendable (URL) -> Bool = Self.isTrusted,
+        applicationURLProvider: @escaping @Sendable () -> URL? = {
             NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.openai.codex")
         },
         fallbackPaths: [String] = [
@@ -56,7 +62,8 @@ struct CodexBinaryLocator: @unchecked Sendable {
             "/usr/bin/codex"
         ]
     ) {
-        self.fileManager = fileManager
+        self.verify = verify
+        self.isExecutable = isExecutable
         self.applicationURLProvider = applicationURLProvider
         self.fallbackPaths = fallbackPaths
     }
@@ -74,21 +81,62 @@ struct CodexBinaryLocator: @unchecked Sendable {
 
         candidates.append(contentsOf: fallbackPaths.map { URL(fileURLWithPath: $0) })
 
-        for candidate in candidates where fileManager.isExecutableFile(atPath: candidate.path) {
-            return candidate
+        var rejected = false
+        for candidate in candidates where isExecutable(candidate.path) {
+            if verify(candidate) { return candidate.resolvingSymlinksInPath() }
+            rejected = true
+        }
+        throw rejected ? CodexAppServerError.invalidBinary : .codexBinaryNotFound
+    }
+
+    static func isTrusted(_ candidate: URL) -> Bool {
+        let url = candidate.resolvingSymlinksInPath()
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { return false }
+        if candidate.path.contains(".app/") {
+            // Validate the executable that Process will launch, including legacy bundles.
+            var code: SecStaticCode?
+            var requirement: SecRequirement?
+            let rule = #"anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2" and identifier "codex""#
+            guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
+                  SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess,
+                  let requirement else { return false }
+            return SecStaticCodeCheckValidity(code, [], requirement) == errSecSuccess
         }
 
-        throw CodexAppServerError.codexBinaryNotFound
+        let roots = ["/opt/homebrew/", "/usr/local/", "/usr/bin/"]
+        guard roots.contains(where: { url.path.hasPrefix($0) }) else { return false }
+        for path in [candidate.deletingLastPathComponent(), url] {
+            var item = path
+            while item.path != "/" {
+                var info = stat()
+                guard stat(item.path, &info) == 0,
+                      info.st_uid == 0 || info.st_uid == getuid(),
+                      info.st_mode & S_IWOTH == 0,
+                      info.st_mode & S_IWGRP == 0 || info.st_gid == 80 else { return false }
+                item.deleteLastPathComponent()
+            }
+        }
+        return true
     }
 }
 
+enum AccountEvent: Sendable {
+    case limits(RateLimitsSnapshot)
+    case accountChanged
+}
+
 protocol CodexAccountReading: Sendable {
+    func stop() async
+    func sourcePath() async -> String?
     func readRateLimits() async throws -> CodexAccountSnapshot
-    func rateLimitUpdateEvents() async -> AsyncStream<RateLimitsSnapshot>
+    func rateLimitUpdateEvents() async -> AsyncStream<AccountEvent>
 }
 
 extension CodexAccountReading {
-    func rateLimitUpdateEvents() async -> AsyncStream<RateLimitsSnapshot> {
+    func stop() async {}
+    func sourcePath() async -> String? { nil }
+
+    func rateLimitUpdateEvents() async -> AsyncStream<AccountEvent> {
         AsyncStream { _ in }
     }
 }
@@ -117,7 +165,7 @@ private actor CodexAppServerConnection {
     private var nextRequestID = 1
     private var pendingRequests: [Int: PendingRequest] = [:]
     private var startupWaiters: [CheckedContinuation<Void, Error>] = []
-    private var eventContinuations: [UUID: AsyncStream<RateLimitsSnapshot>.Continuation] = [:]
+    private var eventContinuations: [UUID: AsyncStream<AccountEvent>.Continuation] = [:]
 
     init(binaryLocator: CodexBinaryLocator, appVersion: String) {
         self.binaryLocator = binaryLocator
@@ -150,7 +198,7 @@ private actor CodexAppServerConnection {
             throw CodexAppServerError.fromRPCError(error)
         }
 
-        guard let result = response["result"] else {
+        guard let result = response["result"] as? [String: Any] else {
             throw CodexAppServerError.missingRateLimits
         }
 
@@ -158,17 +206,18 @@ private actor CodexAppServerConnection {
         let decoded = try decoder.decode(RateLimitsResponse.self, from: data)
         let rateLimits = (decoded.rateLimitsByLimitId?["codex"] ?? decoded.rateLimits)
             .normalizedCodexWindows
+        guard rateLimits.isCodexQuota else { throw CodexAppServerError.missingRateLimits }
         return CodexAccountSnapshot(
             rateLimits: rateLimits,
             rateLimitResetCredits: decoded.rateLimitResetCredits
         )
     }
 
-    func rateLimitUpdateEvents() async -> AsyncStream<RateLimitsSnapshot> {
+    func rateLimitUpdateEvents() async -> AsyncStream<AccountEvent> {
         let identifier = UUID()
         let (stream, continuation) = AsyncStream.makeStream(
-            of: RateLimitsSnapshot.self,
-            bufferingPolicy: .bufferingNewest(1)
+            of: AccountEvent.self,
+            bufferingPolicy: .bufferingOldest(32)
         )
         eventContinuations[identifier] = continuation
         continuation.onTermination = { [weak self] _ in
@@ -177,15 +226,10 @@ private actor CodexAppServerConnection {
             }
         }
 
-        do {
-            try await ensureStarted()
-        } catch {
-            eventContinuations.removeValue(forKey: identifier)
-            continuation.finish()
-        }
-
         return stream
     }
+
+    func sourcePath() -> String? { process?.executableURL?.path }
 
     func stop() {
         failConnection(with: CancellationError())
@@ -261,9 +305,10 @@ private actor CodexAppServerConnection {
 
         self.process = process
         inputHandle = stdin.fileHandleForWriting
+        _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         nextRequestID = 1
 
-        let (lines, lineContinuation) = AsyncStream.makeStream(of: Data.self)
+        let (lines, lineContinuation) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingOldest(16))
         let outputHandle = stdout.fileHandleForReading
         DispatchQueue.global(qos: .utility).async {
             defer {
@@ -274,7 +319,7 @@ private actor CodexAppServerConnection {
             // EOF and read errors both end the stream; readerFinished() fails
             // outstanding requests and resets the connection.
             while let line = try? reader.readLine() {
-                lineContinuation.yield(line)
+                guard case .enqueued = lineContinuation.yield(line) else { break }
             }
         }
 
@@ -294,7 +339,7 @@ private actor CodexAppServerConnection {
 
         let requestID = nextRequestID
         nextRequestID += 1
-        let data = try JSONSerialization.data(withJSONObject: [
+        var data = try JSONSerialization.data(withJSONObject: [
             "id": requestID,
             "method": method,
             "params": params
@@ -313,8 +358,12 @@ private actor CodexAppServerConnection {
                 continuation: continuation,
                 timeoutTask: timeoutTask
             )
-            inputHandle.write(data)
-            inputHandle.write(Data([0x0a]))
+            do {
+                data.append(0x0a)
+                try inputHandle.write(contentsOf: data)
+            } catch {
+                failConnection(with: error)
+            }
         }
     }
 
@@ -322,9 +371,9 @@ private actor CodexAppServerConnection {
         guard process?.isRunning == true, let inputHandle else {
             throw CodexAppServerError.launchFailed("Connection is not running.")
         }
-        let data = try JSONSerialization.data(withJSONObject: ["method": method])
-        inputHandle.write(data)
-        inputHandle.write(Data([0x0a]))
+        var data = try JSONSerialization.data(withJSONObject: ["method": method])
+        data.append(0x0a)
+        try inputHandle.write(contentsOf: data)
     }
 
     private func receive(_ line: Data, connectionID: UUID) {
@@ -333,10 +382,15 @@ private actor CodexAppServerConnection {
             return
         }
 
-        if let requestID = object["id"] as? Int,
+        if object["method"] == nil, let requestID = object["id"] as? Int,
            let request = pendingRequests.removeValue(forKey: requestID) {
             request.timeoutTask.cancel()
             request.continuation.resume(returning: object)
+            return
+        }
+
+        if object["method"] as? String == "account/updated" {
+            broadcast(.accountChanged)
             return
         }
 
@@ -351,7 +405,16 @@ private actor CodexAppServerConnection {
         }
 
         let snapshot = update.rateLimits.normalizedCodexWindows
-        eventContinuations.values.forEach { $0.yield(snapshot) }
+        guard snapshot.isCodexQuota else { return }
+        broadcast(.limits(snapshot))
+    }
+
+    private func broadcast(_ event: AccountEvent) {
+        for subscriber in eventContinuations.values {
+            if case .dropped = subscriber.yield(event) {
+                subscriber.finish()
+            }
+        }
     }
 
     private func requestTimedOut(_ requestID: Int, connectionID: UUID) {
@@ -411,6 +474,9 @@ final class CodexAppServerClient: CodexAccountReading, Sendable {
         )
     }
 
+    func stop() async { await connection.stop() }
+    func sourcePath() async -> String? { await connection.sourcePath() }
+
     deinit {
         let connection = connection
         Task {
@@ -422,7 +488,7 @@ final class CodexAppServerClient: CodexAccountReading, Sendable {
         try await connection.readRateLimits()
     }
 
-    func rateLimitUpdateEvents() async -> AsyncStream<RateLimitsSnapshot> {
+    func rateLimitUpdateEvents() async -> AsyncStream<AccountEvent> {
         await connection.rateLimitUpdateEvents()
     }
 }

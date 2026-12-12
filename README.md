@@ -4,7 +4,7 @@
   <img src="https://codex-monitor.burakerenoglu.com/apps/codex-monitor/icon-rounded-20261030.webp" alt="Codex Monitor" width="340">
 </p>
 
-**Lightweight macOS menu bar Codex usage monitor.** Track 5-hour usage, weekly usage, reset times, and credits at a glance — right from your menu bar.
+**Lightweight macOS menu bar Codex usage monitor.** Check your weekly limit and reset time in the menu bar. Turn on the five-hour window in Settings if your plan includes it.
 
 <p align="center">
   <a href="https://github.com/burakereno/codex-monitor/releases/latest/download/CodexMonitor.dmg">
@@ -29,13 +29,21 @@
 
 - **5-hour usage** — current Codex rolling-window usage and reset time
 - **Weekly usage** — weekly quota status and reset time
-- **Credits** — available credit balance when reported by Codex
+- **Credits** — see your credit balance and available limit resets separately when Codex reports them
+- **Token usage on this Mac** — daily and monthly totals from local session logs, including sessions resumed from earlier months
+- **Dashboard** — open Codex usage in your browser
 - **Menu bar display modes** — compact native status item layouts
 - **Dock controls** — optionally show the Dock icon and 5-hour value badge
 - **Refresh** — manually refresh local Codex usage state
 - **One-click in-app updates** — checks GitHub releases, downloads the latest DMG, and installs it
-- **Local-only reads** — uses `codex app-server --listen stdio://`; it does not start Codex tasks or send prompts to a model
+- **Account limits** — Codex Monitor asks `codex app-server --listen stdio://` for limits. It never starts tasks or sends prompts to a model.
 - **Native macOS** — SwiftUI + AppKit, runs as a menu bar app
+
+### How the numbers work
+
+Limits and credits follow the signed-in Codex account. Token totals include sessions from all accounts that use the same local `~/.codex/sessions` folder. The app reads these files on your Mac and keeps the index in memory. An incomplete scan shows a warning. Use Dashboard to check your account usage.
+
+If an older version fails to install an update, download the [latest DMG](../../releases/latest/download/CodexMonitor.dmg), quit Codex Monitor, and replace it in Applications.
 
 ## Installation
 

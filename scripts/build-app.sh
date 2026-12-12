@@ -13,22 +13,20 @@ MIN_MACOS_VERSION="${MIN_MACOS_VERSION:-14.0}"
 
 cd "$ROOT_DIR"
 
-REMOTE_LATEST_TAG="$(git ls-remote --tags --refs origin 'v*' 2>/dev/null | awk '{ sub("refs/tags/", "", $2); print $2 }' | sort -Vr | head -1)"
-LOCAL_LATEST_TAG="$(git tag -l 'v*' --sort=-v:refname | head -1)"
-LATEST_TAG="${REMOTE_LATEST_TAG:-$LOCAL_LATEST_TAG}"
-DEFAULT_APP_VERSION="${LATEST_TAG#v}"
-if [[ -z "$LATEST_TAG" || "$DEFAULT_APP_VERSION" == "$LATEST_TAG" ]]; then
-  DEFAULT_APP_VERSION="0.1.0"
+if [[ -z "${APP_VERSION:-}" ]]; then
+  LATEST_TAG="$(git tag -l 'v[0-9]*' --sort=-v:refname 2>/dev/null | sed -n '1p' || true)"
+  if [[ "${CHECK_REMOTE_VERSION:-0}" == 1 ]]; then
+    REMOTE_TAG="$(git ls-remote --tags --refs origin 'v[0-9]*' 2>/dev/null | awk '{sub("refs/tags/", "", $2); print $2}' | sort -Vr | sed -n '1p' || true)"
+    LATEST_TAG="${REMOTE_TAG:-$LATEST_TAG}"
+  fi
+  APP_VERSION="${LATEST_TAG#v}"
+  APP_VERSION="${APP_VERSION:-0.1.0}"
 fi
-DEFAULT_BUILD_NUMBER="$(echo "$DEFAULT_APP_VERSION" | awk -F. '{print $3}')"
-if [[ -z "$DEFAULT_BUILD_NUMBER" || "$DEFAULT_BUILD_NUMBER" == "0" ]]; then
-  DEFAULT_BUILD_NUMBER="1"
-fi
-APP_VERSION="${APP_VERSION:-$DEFAULT_APP_VERSION}"
-APP_BUILD_NUMBER="${APP_BUILD_NUMBER:-${DEFAULT_BUILD_NUMBER:-1}}"
+APP_BUILD_NUMBER="${APP_BUILD_NUMBER:-${APP_VERSION##*.}}"
+[[ "$APP_BUILD_NUMBER" != 0 ]] || APP_BUILD_NUMBER=1
 BUNDLE_IDENTIFIER="${BUNDLE_IDENTIFIER:-dev.local.CodexMonitor.local}"
 
-swift build -c release
+swift build -c release --disable-index-store
 
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$CONTENTS_DIR/Resources"
@@ -36,7 +34,7 @@ cp "$ROOT_DIR/.build/release/$APP_NAME" "$MACOS_DIR/$APP_NAME"
 chmod +x "$MACOS_DIR/$APP_NAME"
 
 if [[ -d "$APP_RESOURCES" ]]; then
-  cp -R "$APP_RESOURCES"/. "$CONTENTS_DIR/Resources/"
+  cp "$APP_RESOURCES/codex.svg" "$CONTENTS_DIR/Resources/"
 fi
 if [[ -f "$APP_ICON" ]]; then
   cp "$APP_ICON" "$CONTENTS_DIR/Resources/AppIcon.icns"

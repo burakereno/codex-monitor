@@ -35,7 +35,7 @@ struct UpdateButton: View {
         .buttonStyle(.plain)
         .disabled(updater.isDownloading)
         .onHover { hovering in
-            if hovering && !updater.isDownloading { NSCursor.pointingHand.push() }
+            if hovering { NSCursor.pointingHand.push() }
             else { NSCursor.pop() }
         }
         .help(updater.isDownloading ? "Downloading update" : "Download Codex Monitor \(version)")

@@ -35,6 +35,8 @@ extension RateLimitsSnapshot {
     private static let fiveHourWindowDurationMins = 300
     private static let weeklyWindowDurationMins = 10_080
 
+    var isCodexQuota: Bool { limitId == nil || limitId == "codex" }
+
     var normalizedCodexWindows: RateLimitsSnapshot {
         let windows: (primary: RateLimitWindow?, secondary: RateLimitWindow?)
 
@@ -65,6 +67,7 @@ extension RateLimitsSnapshot {
     }
 
     func mergingSparseUpdate(_ update: RateLimitsSnapshot) -> RateLimitsSnapshot {
+        guard update.isCodexQuota else { return self }
         let normalized = update.normalizedCodexWindows
         if let planType, let updatedPlanType = normalized.planType, planType != updatedPlanType {
             return normalized
@@ -120,6 +123,7 @@ struct CodexUsageSummary: Equatable {
     let today: TokenUsageTotals
     let currentMonth: TokenUsageTotals
     let modelBreakdown: [ModelTokenUsage]
+    var isIncomplete = false
 
     static func empty(referenceDate: Date = Date(), calendar: Calendar = .current) -> CodexUsageSummary {
         let todayStart = calendar.startOfDay(for: referenceDate)
@@ -178,7 +182,7 @@ struct ModelTokenUsage: Equatable, Identifiable {
 
 extension RateLimitWindow {
     var remainingPercent: Int {
-        min(100, max(0, 100 - usedPercent))
+        100 - min(100, max(0, usedPercent))
     }
 
     var remainingColorLevel: RateLimitColorLevel {
@@ -200,6 +204,7 @@ extension RateLimitWindow {
 
     func compactResetText(relativeTo date: Date = Date()) -> String? {
         guard let resetDate else { return nil }
+        guard resetDate > date else { return "now" }
         return ResetTimeFormatting.compactRemaining(
             until: resetDate,
             relativeTo: date,
@@ -214,6 +219,14 @@ extension RateLimitWindow {
             until: resetDate,
             relativeTo: referenceDate
         )
+    }
+
+    var shortLabel: String? {
+        guard let minutes = windowDurationMins, minutes > 0 else { return nil }
+        if minutes == 10_080 { return "W" }
+        if minutes % 1_440 == 0 { return "\(minutes / 1_440)d" }
+        if minutes % 60 == 0 { return "\(minutes / 60)h" }
+        return "\(minutes)m"
     }
 
     var displayName: String {

@@ -36,7 +36,7 @@ struct CodexAppServerRecoveryTests {
             #expect(try server.launchCount == 2)
             #expect(try server.readCount == 2)
         }
-        #expect(CodexAppServerError.authenticationRequired.localizedDescription.contains("giris"))
+        #expect(CodexAppServerError.authenticationRequired.localizedDescription.contains("Sign in"))
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -220,6 +220,7 @@ private final class RecoveryTestServer {
 
     func client() -> CodexAppServerClient {
         CodexAppServerClient(binaryLocator: CodexBinaryLocator(
+            verify: { _ in true },
             applicationURLProvider: { nil }, fallbackPaths: [executable.path]
         ))
     }

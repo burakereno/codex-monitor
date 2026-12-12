@@ -4,7 +4,6 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_PATH="${1:-$ROOT_DIR/.build/Codex Monitor.app}"
 APP_BUNDLE_NAME="$(basename "$APP_PATH")"
-APP_DISPLAY_NAME="${APP_BUNDLE_NAME%.app}"
 OUTPUT_DMG="${2:-$ROOT_DIR/CodexMonitor.dmg}"
 
 VOLUME_NAME="${VOLUME_NAME:-Codex Monitor}"

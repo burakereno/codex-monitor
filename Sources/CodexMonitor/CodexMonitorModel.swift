@@ -10,14 +10,25 @@ final class CodexMonitorModel: ObservableObject {
     @Published private(set) var codexUsageSummary = CodexUsageSummary.empty()
     @Published private(set) var menuBarTitle = MenuBarTitle(displayVersion: .version1, providers: [])
 
+    @Published private(set) var cliPath: String?
+    @Published private(set) var lastUsageUpdate: Date?
+    @Published private(set) var usageUnavailable = false
+
     private let codexClient: CodexAccountReading
     private let codexUsageReader: CodexUsageSummaryReading
     private var refreshTask: Task<Void, Never>?
     private var rateLimitEventTask: Task<Void, Never>?
-    private var isRefreshingRateLimits = false
-    private var isRefreshingUsage = false
-    private var rateLimitRefreshRequested = false
-    private var rateLimitRevision = 0
+    private var rateRead: Task<Void, Never>?
+    private var usageRead: Task<Void, Never>?
+    private var usageTimer: Task<Void, Never>?
+    private var clockTask: Task<Void, Never>?
+    private var accountRefresh: Task<Void, Never>?
+    private var accountRevision = 0
+    private var overlay: RateLimitsSnapshot?
+    private var failures = 0
+    private var lastAttempt: Date?
+    private var lastUsageAttempt: Date?
+    private var shutdown: Task<Void, Never>?
 
     init(
         codexClient: CodexAccountReading = CodexAppServerClient(),
@@ -28,63 +39,88 @@ final class CodexMonitorModel: ObservableObject {
     }
 
     func start() {
-        refreshTask?.cancel()
-        rateLimitEventTask?.cancel()
-
-        refreshTask = Task { [weak self] in
-            guard let self else { return }
-            await self.refresh()
-
-            while !Task.isCancelled {
-                do {
-                    try await Task.sleep(for: .seconds(120))
-                } catch {
-                    return
-                }
-                await self.refresh()
-            }
-        }
-
-        rateLimitEventTask = Task { [weak self] in
-            guard let self else { return }
-
+        guard refreshTask == nil else { return }
+        rateLimitEventTask = Task { [weak self, codexClient] in
             while !Task.isCancelled {
                 let events = await codexClient.rateLimitUpdateEvents()
-                for await snapshot in events {
+                for await event in events {
                     guard !Task.isCancelled else { return }
-                    publishRateLimitUpdate(snapshot)
+                    self?.receive(event)
                 }
-
-                do {
-                    try await Task.sleep(for: .seconds(5))
-                } catch {
-                    return
-                }
+                // Resubscribing is passive. Only reads can launch a process.
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
             }
+        }
+        refreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshRateLimits()
+                let delay = Self.nextDelay(failures: self?.failures ?? 0)
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            }
+        }
+        usageTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshUsageSummary()
+                do { try await Task.sleep(for: .seconds(120)) } catch { return }
+            }
+        }
+        updateMenuBarTitleForDisplayModeChange()
+    }
+
+    static func nextDelay(failures: Int) -> Int {
+        switch failures {
+        case 1: 15
+        case 2: 45
+        default: 120
         }
     }
 
     func stop() {
-        refreshTask?.cancel()
+        for task in [refreshTask, rateLimitEventTask, usageTimer, clockTask, rateRead, usageRead, accountRefresh] {
+            task?.cancel()
+        }
         refreshTask = nil
-        rateLimitEventTask?.cancel()
+        usageTimer = nil
         rateLimitEventTask = nil
+        clockTask = nil
+        rateRead = nil
+        usageRead = nil
+        accountRefresh = nil
+        isRefreshing = false
+        shutdown = Task { [codexClient] in await codexClient.stop() }
+    }
+
+    func refreshIfNeeded() async {
+        if rateRead != nil || lastAttempt.map({ Date().timeIntervalSince($0) < 30 }) != true {
+            await refreshRateLimits()
+        }
+        if lastUsageAttempt.map({ Date().timeIntervalSince($0) < 30 }) != true {
+            await refreshUsageSummary()
+        }
     }
 
     func refresh() async {
-        if isRefreshing {
-            await refreshRateLimits()
-            return
-        }
-
-        isRefreshing = true
+        let sharing = rateRead != nil
         await refreshRateLimits()
-        isRefreshing = false
-        await refreshUsageSummary()
+        if !sharing, usageRead == nil { await refreshUsageSummary() }
     }
 
     func updateMenuBarTitleForDisplayModeChange() {
-        menuBarTitle = title()
+        let next = title()
+        if menuBarTitle != next { menuBarTitle = next }
+        if menuBarShowsResetTimes && refreshTask != nil {
+            if clockTask == nil {
+                clockTask = Task { [weak self] in
+                    while !Task.isCancelled {
+                        do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                        self?.updateMenuBarTitleForDisplayModeChange()
+                    }
+                }
+            }
+        } else {
+            clockTask?.cancel()
+            clockTask = nil
+        }
     }
 
     private func title() -> MenuBarTitle {
@@ -96,7 +132,9 @@ final class CodexMonitorModel: ObservableObject {
                 primary: titleValue(for: codexSnapshot.primary),
                 weekly: titleValue(for: codexSnapshot.secondary),
                 primaryReset: titleResetValue(for: codexSnapshot.primary),
-                weeklyReset: titleResetValue(for: codexSnapshot.secondary)
+                weeklyReset: titleResetValue(for: codexSnapshot.secondary),
+                primaryLabel: codexSnapshot.primary?.shortLabel ?? "5h",
+                weeklyLabel: codexSnapshot.secondary?.shortLabel ?? "W"
             ))
         }
 
@@ -136,55 +174,88 @@ final class CodexMonitorModel: ObservableObject {
     }
 
     private func refreshRateLimits() async {
-        guard !isRefreshingRateLimits else {
-            rateLimitRefreshRequested = true
-            return
-        }
-
-        isRefreshingRateLimits = true
-        repeat {
-            rateLimitRefreshRequested = false
-            await performRateLimitRead()
-        } while rateLimitRefreshRequested
-        isRefreshingRateLimits = false
-    }
-
-    private func performRateLimitRead() async {
-        let revisionAtStart = rateLimitRevision
-        do {
-            if let next = try await readConfirmedRateLimits() {
-                if rateLimitRevision == revisionAtStart {
-                    codexSnapshot = next.rateLimits
+        if let rateRead { return await rateRead.value }
+        guard !Task.isCancelled else { return }
+        let read = Task {
+            await shutdown?.value
+            guard !Task.isCancelled else { return }
+            isRefreshing = true
+            lastAttempt = Date()
+            overlay = nil
+            let revision = accountRevision
+            defer {
+                if !Task.isCancelled {
+                    isRefreshing = false
+                    rateRead = nil
+                    overlay = nil
+                    updateMenuBarTitleForDisplayModeChange()
                 }
+            }
+            do {
+                let next = try await readConfirmedRateLimits()
+                let path = await codexClient.sourcePath()
+                guard !Task.isCancelled, revision == accountRevision, let next else { return }
+                cliPath = path
+                let limits = next.rateLimits.normalizedCodexWindows
+                guard limits.isCodexQuota else { throw CodexAppServerError.missingRateLimits }
+                if let a = overlay?.planType, let b = limits.planType, a != b { return }
+                codexSnapshot = overlay.map { limits.mergingSparseUpdate($0) } ?? limits
                 rateLimitResetCredits = next.rateLimitResetCredits
                 codexMessage = nil
                 lastUpdated = Date()
-            }
-        } catch {
-            if rateLimitRevision == revisionAtStart {
+                failures = 0
+            } catch {
+                guard !Task.isCancelled, revision == accountRevision, overlay == nil else { return }
+                failures += 1
                 codexSnapshot = nil
                 rateLimitResetCredits = nil
                 codexMessage = error.localizedDescription
+                cliPath = nil
             }
         }
-
-        updateMenuBarTitleForDisplayModeChange()
+        rateRead = read
+        await read.value
     }
 
-    private func publishRateLimitUpdate(_ update: RateLimitsSnapshot) {
-        rateLimitRevision &+= 1
-        if let codexSnapshot {
-            self.codexSnapshot = codexSnapshot.mergingSparseUpdate(update)
-        } else {
-            codexSnapshot = update.normalizedCodexWindows
+    func receive(_ event: AccountEvent) {
+        switch event {
+        case .accountChanged:
+            accountRevision &+= 1
+            codexSnapshot = nil
+            rateLimitResetCredits = nil
+            lastUpdated = nil
+            overlay = nil
+            updateMenuBarTitleForDisplayModeChange()
+            guard accountRefresh == nil else { return }
+            accountRefresh = Task { [weak self] in
+                await self?.rateRead?.value
+                guard !Task.isCancelled else { return }
+                await self?.refreshRateLimits()
+                self?.accountRefresh = nil
+            }
+        case .limits(let update):
+            guard update.isCodexQuota else { return }
+            if let plan = codexSnapshot?.planType, let new = update.planType, plan != new {
+                accountRevision &+= 1
+                rateLimitResetCredits = nil
+                overlay = nil
+            }
+            if rateRead != nil {
+                overlay = overlay?.mergingSparseUpdate(update) ?? update.normalizedCodexWindows
+            }
+            codexSnapshot = codexSnapshot?.mergingSparseUpdate(update) ?? update.normalizedCodexWindows
+            codexMessage = nil
+            lastUpdated = Date()
+            failures = 0
+            updateMenuBarTitleForDisplayModeChange()
         }
-        codexMessage = nil
-        lastUpdated = Date()
-        updateMenuBarTitleForDisplayModeChange()
     }
 
     private func readConfirmedRateLimits() async throws -> CodexAccountSnapshot? {
+        let revision = accountRevision
         let candidate = try await codexClient.readRateLimits()
+        guard !Task.isCancelled, revision == accountRevision else { return nil }
+        if overlay != nil { return candidate }
         let current = codexSnapshot
         if let currentPlan = current?.planType,
            let candidatePlan = candidate.rateLimits.planType,
@@ -290,17 +361,24 @@ final class CodexMonitorModel: ObservableObject {
     }
 
     private func refreshUsageSummary() async {
-        guard !isRefreshingUsage else { return }
-        isRefreshingUsage = true
-        defer { isRefreshingUsage = false }
-
-        do {
-            codexUsageSummary = try await codexUsageReader.readUsageSummary(referenceDate: Date())
-        } catch {
-            codexUsageSummary = .empty()
+        if let usageRead { return await usageRead.value }
+        guard !Task.isCancelled else { return }
+        let task = Task {
+            lastUsageAttempt = Date()
+            defer { if !Task.isCancelled { usageRead = nil } }
+            do {
+                let summary = try await codexUsageReader.readUsageSummary(referenceDate: Date())
+                guard !Task.isCancelled else { return }
+                if summary != codexUsageSummary { codexUsageSummary = summary }
+                usageUnavailable = summary.isIncomplete
+                if !summary.isIncomplete { lastUsageUpdate = Date() }
+            } catch {
+                if !Task.isCancelled { usageUnavailable = true }
+            }
         }
+        usageRead = task
+        await task.value
     }
-
 }
 
 struct MenuBarTitle: Equatable {
@@ -325,18 +403,24 @@ struct MenuBarProviderTitle: Equatable {
     let primaryReset: String?
     let weekly: String
     let weeklyReset: String?
+    let primaryLabel: String
+    let weeklyLabel: String
 
     init(
         provider: TokenProvider,
         primary: String,
         weekly: String,
         primaryReset: String? = nil,
-        weeklyReset: String? = nil
+        weeklyReset: String? = nil,
+        primaryLabel: String = "5h",
+        weeklyLabel: String = "W"
     ) {
         self.provider = provider
         self.primary = primary
         self.primaryReset = primaryReset
         self.weekly = weekly
         self.weeklyReset = weeklyReset
+        self.primaryLabel = primaryLabel
+        self.weeklyLabel = weeklyLabel
     }
 }

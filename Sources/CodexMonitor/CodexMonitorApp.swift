@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DockIconController.shared.start(model: statusModel)
         statusModel.start()
         UpdateChecker.shared.start()
+        UpdateSecurity.confirmStartup()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

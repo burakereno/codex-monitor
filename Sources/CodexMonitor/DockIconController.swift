@@ -37,20 +37,12 @@ final class DockIconController {
         updateDockTile(force: true)
 
         model.$menuBarTitle
+            .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] title in
                 Task { @MainActor in
                     self?.latestTitle = title
                     self?.updateDockTile()
-                }
-            }
-            .store(in: &cancellables)
-
-        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                Task { @MainActor in
-                    self?.settingsChanged()
                 }
             }
             .store(in: &cancellables)
@@ -72,7 +64,7 @@ final class DockIconController {
 
     func settingsChanged() {
         applyActivationPolicy()
-        updateDockTile(force: true)
+        updateDockTile()
     }
 
     private func loadBundledIcon() {

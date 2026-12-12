@@ -23,6 +23,7 @@ final class CodexBinaryLocatorTests: XCTestCase {
             relativePath: "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
         )
         let locator = CodexBinaryLocator(
+            verify: { _ in true },
             applicationURLProvider: { applicationURL },
             fallbackPaths: []
         )
@@ -38,6 +39,7 @@ final class CodexBinaryLocatorTests: XCTestCase {
         )
         _ = try makeBinary(in: applicationURL, relativePath: "Contents/Resources/codex")
         let locator = CodexBinaryLocator(
+            verify: { _ in true },
             applicationURLProvider: { applicationURL },
             fallbackPaths: []
         )
@@ -54,6 +56,7 @@ final class CodexBinaryLocatorTests: XCTestCase {
         )
         let binaryURL = try makeBinary(in: applicationURL, relativePath: "Contents/Resources/codex")
         let locator = CodexBinaryLocator(
+            verify: { _ in true },
             applicationURLProvider: { applicationURL },
             fallbackPaths: []
         )
@@ -66,7 +69,8 @@ final class CodexBinaryLocatorTests: XCTestCase {
             let binaryPath = "/Applications/\(applicationName)/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
             let fileManager = ExecutableFileManager(executablePath: binaryPath)
             let locator = CodexBinaryLocator(
-                fileManager: fileManager,
+                isExecutable: { fileManager.isExecutableFile(atPath: $0) },
+                verify: { _ in true },
                 applicationURLProvider: { nil }
             )
 

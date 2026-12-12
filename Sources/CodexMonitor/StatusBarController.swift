@@ -43,6 +43,7 @@ final class StatusBarController: NSObject {
         }
 
         model.$menuBarTitle
+            .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] title in
                 self?.updateMenuBarButton(title)
@@ -59,7 +60,7 @@ final class StatusBarController: NSObject {
             if let window = popover.contentViewController?.view.window {
                 window.makeKey()
             }
-            Task { await model.refresh() }
+            Task { await model.refreshIfNeeded() }
         }
     }
 
@@ -235,9 +236,9 @@ final class StatusBarController: NSObject {
             .foregroundColor: NSColor.black
         ]
 
-        let primaryLabel = "5h" as NSString
+        let primaryLabel = providerTitle.primaryLabel as NSString
         let primary = providerTitle.primary as NSString
-        let weeklyLabel = "W" as NSString
+        let weeklyLabel = providerTitle.weeklyLabel as NSString
         let weekly = providerTitle.weekly as NSString
 
         if !showsFiveHourUsage {
@@ -389,6 +390,7 @@ final class StatusBarController: NSObject {
     }
 }
 
+@MainActor
 private enum MenuBarDisplay {
     static let statusHeight: CGFloat = 22
     static let horizontalPadding: CGFloat = 2
@@ -454,11 +456,11 @@ private enum MenuBarDisplay {
             let separatorWidth = ("/" as NSString).size(withAttributes: attrsLabel).width
             return primaryWidth + primaryResetWidth + separatorWidth + weeklyWidth + weeklyResetWidth + 2
         case .version2:
-            let weeklyLabelWidth = ("W" as NSString).size(withAttributes: attrsLabel).width
+            let weeklyLabelWidth = (provider.weeklyLabel as NSString).size(withAttributes: attrsLabel).width
             guard showsFiveHourUsage else {
                 return weeklyLabelWidth + labelValueSpacing + weeklyWidth + weeklyResetWidth
             }
-            let primaryLabelWidth = ("5h" as NSString).size(withAttributes: attrsLabel).width
+            let primaryLabelWidth = (provider.primaryLabel as NSString).size(withAttributes: attrsLabel).width
             return primaryLabelWidth
                 + labelValueSpacing
                 + primaryWidth

@@ -29,6 +29,7 @@ enum TokenProvider: String, CaseIterable, Identifiable {
 
 }
 
+@MainActor
 enum ProviderIcon {
     static func image(for provider: TokenProvider) -> NSImage {
         let cacheKey = provider.rawValue
