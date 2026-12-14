@@ -13,7 +13,8 @@ final class UpdateChecker: ObservableObject {
 
     private static let owner = "burakereno"
     private static let repo = "codex-monitor"
-    static let releasesPage = URL(string: "https://github.com/\(owner)/\(repo)/releases/latest")!
+    static let repositoryPage = URL(string: "https://github.com/\(owner)/\(repo)")!
+    static let releasesPage = repositoryPage.appendingPathComponent("releases/latest")
     private static let assetName = "CodexMonitor.dmg"
     private static let manifestName = "CodexMonitor.dmg.update.json"
     private static let productionBundleIdentifier = "dev.local.CodexMonitor"

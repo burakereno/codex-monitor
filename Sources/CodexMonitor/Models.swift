@@ -118,25 +118,70 @@ struct RateLimitResetCredit: Decodable, Equatable, Identifiable {
     }
 }
 
-struct CodexUsageSummary: Equatable {
+enum CodexUsagePeriod: CaseIterable, Hashable {
+    case today
+    case lastFifteenDays
+    case currentMonth
+
+    var title: String {
+        switch self {
+        case .today: "Today"
+        case .lastFifteenDays: "Last 15 days"
+        case .currentMonth: "This month"
+        }
+    }
+
+    func startDate(endingOn today: Date, calendar: Calendar) -> Date {
+        switch self {
+        case .today:
+            return today
+        case .lastFifteenDays:
+            return calendar.date(byAdding: .day, value: -14, to: today) ?? today
+        case .currentMonth:
+            return calendar.dateInterval(of: .month, for: today)?.start ?? today
+        }
+    }
+
+    func dates(endingOn today: Date, calendar: Calendar) -> [Date] {
+        let start = startDate(endingOn: today, calendar: calendar)
+        let lastOffset = max(0, calendar.dateComponents([.day], from: start, to: today).day ?? 0)
+        return (0...lastOffset).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
+    }
+}
+
+struct CodexUsagePeriodSummary: Equatable {
+    let totals: TokenUsageTotals
     let dailyUsage: [DailyTokenUsage]
-    let today: TokenUsageTotals
-    let currentMonth: TokenUsageTotals
     let modelBreakdown: [ModelTokenUsage]
+}
+
+struct CodexUsageSummary: Equatable {
+    let today: CodexUsagePeriodSummary
+    let lastFifteenDays: CodexUsagePeriodSummary
+    let currentMonth: CodexUsagePeriodSummary
     var isIncomplete = false
+
+    subscript(period: CodexUsagePeriod) -> CodexUsagePeriodSummary {
+        switch period {
+        case .today: today
+        case .lastFifteenDays: lastFifteenDays
+        case .currentMonth: currentMonth
+        }
+    }
 
     static func empty(referenceDate: Date = Date(), calendar: Calendar = .current) -> CodexUsageSummary {
         let todayStart = calendar.startOfDay(for: referenceDate)
-        let days = (0..<15).reversed().map { offset -> DailyTokenUsage in
-            let date = calendar.date(byAdding: .day, value: -offset, to: todayStart) ?? todayStart
-            return DailyTokenUsage(date: date, totalTokens: 0)
+        func emptyPeriod(_ period: CodexUsagePeriod) -> CodexUsagePeriodSummary {
+            let days = period.dates(endingOn: todayStart, calendar: calendar).map {
+                DailyTokenUsage(date: $0, totalTokens: 0)
+            }
+            return CodexUsagePeriodSummary(totals: .zero, dailyUsage: days, modelBreakdown: [])
         }
 
         return CodexUsageSummary(
-            dailyUsage: days,
-            today: .zero,
-            currentMonth: .zero,
-            modelBreakdown: []
+            today: emptyPeriod(.today),
+            lastFifteenDays: emptyPeriod(.lastFifteenDays),
+            currentMonth: emptyPeriod(.currentMonth)
         )
     }
 }
@@ -173,11 +218,11 @@ struct TokenUsageTotals: Equatable {
 }
 
 struct ModelTokenUsage: Equatable, Identifiable {
-    let model: String
+    let model: String?
     let totalTokens: Int
     let percentage: Int
 
-    var id: String { model }
+    var id: String? { model }
 }
 
 extension RateLimitWindow {
@@ -189,13 +234,6 @@ extension RateLimitWindow {
         if remainingPercent <= 20 { return .low }
         if remainingPercent <= 50 { return .medium }
         return .high
-    }
-
-    var pace: RateLimitPace {
-        if remainingPercent == 0 { return .limited }
-        if remainingPercent <= 20 { return .tight }
-        if remainingPercent <= 50 { return .steady }
-        return .safe
     }
 
     var resetDate: Date? {
@@ -303,26 +341,6 @@ enum RateLimitColorLevel {
     case low
 }
 
-enum RateLimitPace: Equatable {
-    case safe
-    case steady
-    case tight
-    case limited
-
-    var title: String {
-        switch self {
-        case .safe:
-            return "safe"
-        case .steady:
-            return "steady"
-        case .tight:
-            return "tight"
-        case .limited:
-            return "limited"
-        }
-    }
-}
-
 enum MenuBarDisplayVersion: String, CaseIterable, Identifiable {
     case version1
     case version2
@@ -334,18 +352,9 @@ enum MenuBarDisplayVersion: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .version1:
-            return "Small"
+            return "Compact"
         case .version2:
-            return "Large"
-        }
-    }
-
-    var description: String {
-        switch self {
-        case .version1:
-            return "Icon and compact percentages"
-        case .version2:
-            return "Icon and labeled usage percentages"
+            return "Full"
         }
     }
 }

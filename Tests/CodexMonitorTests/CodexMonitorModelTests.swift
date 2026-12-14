@@ -317,7 +317,7 @@ final class CodexMonitorModelTests: XCTestCase {
 
         await model.refresh()
 
-        XCTAssertEqual(model.codexUsageSummary.today.totalTokens, 42)
+        XCTAssertEqual(model.codexUsageSummary.today.totals.totalTokens, 42)
     }
 
     func testRefreshKeepsMenuBarTitleInSyncWhileUsageSummaryLoads() async {
@@ -755,18 +755,19 @@ final class CodexMonitorModelTests: XCTestCase {
     }
 
     private static func usageSummary(totalTokens: Int) -> CodexUsageSummary {
-        CodexUsageSummary(
-            dailyUsage: CodexUsageSummary.empty().dailyUsage,
-            today: TokenUsageTotals(
+        let empty = CodexUsageSummary.empty()
+        let today = CodexUsagePeriodSummary(
+            totals: TokenUsageTotals(
                 inputTokens: totalTokens,
                 cachedInputTokens: 0,
                 outputTokens: 0,
                 reasoningOutputTokens: 0,
                 totalTokens: totalTokens
             ),
-            currentMonth: .zero,
+            dailyUsage: empty.today.dailyUsage,
             modelBreakdown: []
         )
+        return CodexUsageSummary(today: today, lastFifteenDays: empty.lastFifteenDays, currentMonth: empty.currentMonth)
     }
 }
 
@@ -934,21 +935,21 @@ final class CodexUsageLogReaderTests: XCTestCase {
 
         let summary = try await reader.readUsageSummary(referenceDate: referenceDate)
 
-        XCTAssertEqual(summary.today.inputTokens, 1_000)
-        XCTAssertEqual(summary.today.outputTokens, 300)
-        XCTAssertEqual(summary.today.cachedInputTokens, 200)
-        XCTAssertEqual(summary.today.totalTokens, 1_300)
+        XCTAssertEqual(summary.today.totals.inputTokens, 1_000)
+        XCTAssertEqual(summary.today.totals.outputTokens, 300)
+        XCTAssertEqual(summary.today.totals.cachedInputTokens, 200)
+        XCTAssertEqual(summary.today.totals.totalTokens, 1_300)
 
-        XCTAssertEqual(summary.currentMonth.totalTokens, 3_000)
-        XCTAssertEqual(summary.dailyUsage.count, 15)
-        XCTAssertEqual(summary.dailyUsage[6].totalTokens, 1_000)
-        XCTAssertEqual(summary.dailyUsage[13].totalTokens, 700)
-        XCTAssertEqual(summary.dailyUsage[14].totalTokens, 1_300)
+        XCTAssertEqual(summary.currentMonth.totals.totalTokens, 3_000)
+        XCTAssertEqual(summary.lastFifteenDays.dailyUsage.count, 15)
+        XCTAssertEqual(summary.lastFifteenDays.dailyUsage[6].totalTokens, 1_000)
+        XCTAssertEqual(summary.lastFifteenDays.dailyUsage[13].totalTokens, 700)
+        XCTAssertEqual(summary.lastFifteenDays.dailyUsage[14].totalTokens, 1_300)
 
-        XCTAssertEqual(summary.modelBreakdown.first?.model, "gpt-5.5")
-        XCTAssertEqual(summary.modelBreakdown.first?.percentage, 67)
-        XCTAssertEqual(summary.modelBreakdown.last?.model, "gpt-5.4")
-        XCTAssertEqual(summary.modelBreakdown.last?.percentage, 33)
+        XCTAssertEqual(summary.currentMonth.modelBreakdown.first?.model, "gpt-5.5")
+        XCTAssertEqual(summary.currentMonth.modelBreakdown.first?.percentage, 67)
+        XCTAssertEqual(summary.currentMonth.modelBreakdown.last?.model, "gpt-5.4")
+        XCTAssertEqual(summary.currentMonth.modelBreakdown.last?.percentage, 33)
     }
 
     func testReaderInvalidatesChangedFileAndReusesStableSummary() async throws {
@@ -998,8 +999,8 @@ final class CodexUsageLogReaderTests: XCTestCase {
         let updated = try await reader.readUsageSummary(referenceDate: referenceDate)
         let unchanged = try await reader.readUsageSummary(referenceDate: referenceDate)
 
-        XCTAssertEqual(initial.today.totalTokens, 120)
-        XCTAssertEqual(updated.today.totalTokens, 360)
+        XCTAssertEqual(initial.today.totals.totalTokens, 120)
+        XCTAssertEqual(updated.today.totals.totalTokens, 360)
         XCTAssertEqual(unchanged, updated)
     }
 

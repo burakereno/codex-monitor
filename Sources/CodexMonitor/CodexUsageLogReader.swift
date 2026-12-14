@@ -39,23 +39,18 @@ actor CodexUsageLogReader: CodexUsageSummaryReading {
 
         let todayStart = calendar.startOfDay(for: referenceDate)
         let tomorrowStart = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? referenceDate
-        let fifteenDayStart = calendar.date(byAdding: .day, value: -14, to: todayStart) ?? todayStart
-        let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: referenceDate)) ?? todayStart
-
-        var dailyTotals: [Date: Int] = [:]
-        var todayTotals = TokenUsageTotals.zero
-        var monthTotals = TokenUsageTotals.zero
-        var modelTotals: [String: Int] = [:]
+        let firstDay = earliestUsageDay(endingOn: todayStart)
+        var usageByDay: [Date: UsageContribution] = [:]
 
         for (file, fingerprint) in files {
             try Task.checkCancellation()
-            let usage: FileUsageContribution
+            let usage: [Date: UsageContribution]
             do {
                 if fileCache[file]?.fingerprint != fingerprint {
                     fileCache[file] = try readFile(file, fingerprint: fingerprint)
                 }
                 guard let cached = fileCache[file] else { continue }
-                usage = cached.usage
+                usage = cached.usageByDay
                 incomplete = incomplete || cached.hasErrors
             } catch is CancellationError {
                 throw CancellationError()
@@ -64,46 +59,44 @@ actor CodexUsageLogReader: CodexUsageSummaryReading {
                 continue
             }
 
-            for (day, totals) in usage.totalsByDay
-                where day >= fifteenDayStart && day < tomorrowStart {
-                dailyTotals[day, default: 0] += totals.totalTokens
-            }
-
-            if let totals = usage.totalsByDay[todayStart] {
-                todayTotals.add(totals)
-            }
-
-            if let totals = usage.totalsByMonth[monthStart] {
-                monthTotals.add(totals)
-            }
-
-            if let fileModelTotals = usage.modelTotalsByMonth[monthStart] {
-                for (model, total) in fileModelTotals {
-                    modelTotals[model, default: 0] += total
-                }
+            for (day, contribution) in usage where day >= firstDay && day < tomorrowStart {
+                usageByDay[day, default: UsageContribution()].merge(contribution)
             }
         }
 
-        let dailyUsage = (0..<15).reversed().map { offset -> DailyTokenUsage in
-            let date = calendar.date(byAdding: .day, value: -offset, to: todayStart) ?? todayStart
-            return DailyTokenUsage(date: date, totalTokens: dailyTotals[date, default: 0])
+        func summarize(_ period: CodexUsagePeriod) -> CodexUsagePeriodSummary {
+            var periodUsage = UsageContribution()
+            let dailyUsage = period.dates(endingOn: todayStart, calendar: calendar).map { day in
+                let contribution = usageByDay[day, default: UsageContribution()]
+                periodUsage.merge(contribution)
+                return DailyTokenUsage(date: day, totalTokens: contribution.totals.totalTokens)
+            }
+            return CodexUsagePeriodSummary(
+                totals: periodUsage.totals,
+                dailyUsage: dailyUsage,
+                modelBreakdown: modelBreakdown(from: periodUsage.modelTotals)
+            )
         }
 
         return CodexUsageSummary(
-            dailyUsage: dailyUsage,
-            today: todayTotals,
-            currentMonth: monthTotals,
-            modelBreakdown: modelBreakdown(from: modelTotals),
+            today: summarize(.today),
+            lastFifteenDays: summarize(.lastFifteenDays),
+            currentMonth: summarize(.currentMonth),
             isIncomplete: incomplete
+        )
+    }
+
+    private func earliestUsageDay(endingOn today: Date) -> Date {
+        min(
+            CodexUsagePeriod.currentMonth.startDate(endingOn: today, calendar: calendar),
+            CodexUsagePeriod.lastFifteenDays.startDate(endingOn: today, calendar: calendar)
         )
     }
 
     // Directory timestamps catch new or removed files. Appending to an old
     // session doesn't change its directory, so check each indexed file's stat.
     private func sessionFiles(referenceDate: Date) throws -> [URL: FileFingerprint] {
-        let start = calendar.startOfDay(for: referenceDate)
-        let month = calendar.date(from: calendar.dateComponents([.year, .month], from: start)) ?? start
-        let cutoff = min(month, calendar.date(byAdding: .day, value: -14, to: start) ?? start)
+        let cutoff = earliestUsageDay(endingOn: calendar.startOfDay(for: referenceDate))
         var files: [URL: FileFingerprint] = [:]
         var visited = Set<URL>()
         var stack = [rootURL]
@@ -264,10 +257,7 @@ actor CodexUsageLogReader: CodexUsageSummaryReading {
         }
         guard totals.totalTokens > 0, file.forkDate.map({ timestamp >= $0 }) ?? true else { return true }
         let day = calendar.startOfDay(for: timestamp)
-        let month = calendar.date(from: calendar.dateComponents([.year, .month], from: timestamp)) ?? day
-        file.usage.totalsByDay[day, default: .zero].add(totals)
-        file.usage.totalsByMonth[month, default: .zero].add(totals)
-        file.usage.modelTotalsByMonth[month, default: [:]][file.model, default: 0] += totals.totalTokens
+        file.usageByDay[day, default: UsageContribution()].add(totals, for: file.model)
         return true
     }
 
@@ -307,7 +297,7 @@ actor CodexUsageLogReader: CodexUsageSummaryReading {
         let total = totals.values.reduce(0, +)
         guard total > 0 else { return [] }
 
-        return totals
+        var rows: [(model: String?, tokens: Int)] = totals
             .sorted { lhs, rhs in
                 if lhs.value == rhs.value {
                     return lhs.key < rhs.key
@@ -315,13 +305,29 @@ actor CodexUsageLogReader: CodexUsageSummaryReading {
                 return lhs.value > rhs.value
             }
             .prefix(3)
-            .map { model, tokens in
-                ModelTokenUsage(
-                    model: model,
-                    totalTokens: tokens,
-                    percentage: Int((Double(tokens) / Double(total) * 100).rounded())
-                )
+            .map { ($0.key, $0.value) }
+        let otherTokens = total - rows.reduce(0) { $0 + $1.tokens }
+        if otherTokens > 0 {
+            rows.append((model: nil, tokens: otherTokens))
+        }
+
+        // Give leftover percentage points to the largest fractional shares.
+        let shares = rows.map { total.dividingFullWidth($0.tokens.multipliedFullWidth(by: 100)) }
+        var percentages = shares.map(\.quotient)
+        let remainderOrder = rows.indices.sorted { left, right in
+            if shares[left].remainder == shares[right].remainder {
+                return left < right
             }
+            return shares[left].remainder > shares[right].remainder
+        }
+        let remainingPoints = 100 - percentages.reduce(0, +)
+        for index in remainderOrder.prefix(remainingPoints) {
+            percentages[index] += 1
+        }
+
+        return zip(rows, percentages).map { row, percentage in
+            ModelTokenUsage(model: row.model, totalTokens: row.tokens, percentage: percentage)
+        }
     }
 
 }
@@ -358,7 +364,7 @@ private struct FileFingerprint: Equatable {
 
 private struct CachedFileUsage {
     var fingerprint: FileFingerprint
-    var usage = FileUsageContribution()
+    var usageByDay: [Date: UsageContribution] = [:]
     var offset: UInt64 = 0
     var signature = Data()
     var model = "unknown"
@@ -377,10 +383,19 @@ private extension TokenUsageTotals {
     }
 }
 
-private struct FileUsageContribution {
-    var totalsByDay: [Date: TokenUsageTotals] = [:]
-    var totalsByMonth: [Date: TokenUsageTotals] = [:]
-    var modelTotalsByMonth: [Date: [String: Int]] = [:]
+private struct UsageContribution {
+    var totals = TokenUsageTotals.zero
+    var modelTotals: [String: Int] = [:]
+
+    mutating func add(_ tokens: TokenUsageTotals, for model: String) {
+        totals.add(tokens)
+        modelTotals[model, default: 0] += tokens.totalTokens
+    }
+
+    mutating func merge(_ other: Self) {
+        totals.add(other.totals)
+        modelTotals.merge(other.modelTotals, uniquingKeysWith: +)
+    }
 }
 
 private struct CodexSessionLogEntry: Decodable {
