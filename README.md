@@ -25,23 +25,28 @@
   <img src="docs/screenshot-settings.png" alt="Codex Monitor settings popover" width="390">
 </p>
 
+<p align="center"><sub>Screenshots from an earlier release</sub></p>
+
 ## Features
 
-- **5-hour usage** — current Codex rolling-window usage and reset time
-- **Weekly usage** — weekly quota status and reset time
-- **Credits** — see your credit balance and available limit resets separately when Codex reports them
-- **Token usage on this Mac** — daily and monthly totals from local session logs, including sessions resumed from earlier months
-- **Dashboard** — open Codex usage in your browser
-- **Menu bar display modes** — compact native status item layouts
+- **Quota cards** — see weekly and optional 5-hour quota percentages with reset countdowns. Choose remaining or used quota in Settings.
+- **Credits and resets** — see the credit balance and available limit resets side by side. Reset expiry dates show their exact times on hover.
+- **Token usage on this Mac** — compare Today, Last 15 days, and This month using total, input, cached input, and output counts, daily trends, and usage by model.
+- **View Codex usage** — open the Codex usage page from the Usage section in Settings.
+- **Menu bar display modes** — choose Compact or Full. When both quotas are visible, a vertical bar separates them.
 - **Dock controls** — optionally show the Dock icon and 5-hour value badge
 - **Refresh** — manually refresh local Codex usage state
-- **One-click in-app updates** — checks GitHub releases, downloads the latest DMG, and installs it
+- **One-click in-app updates** — check for updates in Settings → About, then install the latest release when available.
 - **Account limits** — Codex Monitor asks `codex app-server --listen stdio://` for limits. It never starts tasks or sends prompts to a model.
 - **Native macOS** — SwiftUI + AppKit, runs as a menu bar app
 
 ### How the numbers work
 
-Limits and credits follow the signed-in Codex account. Token totals include sessions from all accounts that use the same local `~/.codex/sessions` folder. The app reads these files on your Mac and keeps the index in memory. An incomplete scan shows a warning. Use Dashboard to check your account usage.
+Limits and credits follow the signed-in Codex account. Use **View Codex usage** in Settings to check your account usage in the browser.
+
+Local token totals include sessions from all accounts that use the same `~/.codex/sessions` folder. **Today** starts at local midnight, **Last 15 days** includes today and the previous 14 days, and **This month** starts on the first day of the current month. The token counts, model breakdown, and daily trends use the selected period. Cached input is part of input. The three most-used models are listed individually, and any remaining models are grouped under **Other**.
+
+Codex Monitor reads these files on your Mac and keeps the index in memory. An incomplete scan shows a warning.
 
 If an older version fails to install an update, download the [latest DMG](../../releases/latest/download/CodexMonitor.dmg), quit Codex Monitor, and replace it in Applications.
 
@@ -71,6 +76,12 @@ cd codex-monitor
 
 ./scripts/build-app.sh
 open ".build/Codex Monitor.app"
+```
+
+To run the tests with the same concurrency checks as CI, use:
+
+```bash
+swift test -Xswiftc -strict-concurrency=complete
 ```
 
 ## Tech Stack

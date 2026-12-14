@@ -2,48 +2,30 @@ import AppKit
 import SwiftUI
 
 struct ProviderUsageSectionView<Accessory: View>: View {
-    let provider: TokenProvider
     let snapshot: RateLimitsSnapshot?
     let message: String?
-    let statusLabel: String?
     let displayMode: LimitDisplayMode
     let showsFiveHourUsage: Bool
     @ViewBuilder let accessory: () -> Accessory
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 7) {
-                ProviderIconView(provider: provider, size: 15)
-                    .foregroundStyle(.primary)
-
-                Text(provider.displayName)
-                    .font(.system(size: 12, weight: .bold))
-
-                Spacer()
-
-                Text(statusText)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(statusColor)
-            }
-
             if let snapshot {
-                VStack(spacing: 10) {
-                    if showsFiveHourUsage {
+                Grid(horizontalSpacing: 10) {
+                    GridRow {
+                        if showsFiveHourUsage {
+                            LimitCardView(
+                                quotaName: quotaName(for: snapshot.primary, standardMinutes: 300, standardName: "5-hour quota"),
+                                window: snapshot.primary,
+                                displayMode: displayMode
+                            )
+                        }
                         LimitCardView(
-                            icon: "clock",
-                            title: snapshot.primary?.windowDurationMins == 300 ? "5-Hour Session" : snapshot.primary?.displayName ?? "5-Hour Session",
-                            window: snapshot.primary,
-                            showsWeekScale: false,
+                            quotaName: quotaName(for: snapshot.secondary, standardMinutes: 10_080, standardName: "Weekly quota"),
+                            window: snapshot.secondary,
                             displayMode: displayMode
                         )
                     }
-                    LimitCardView(
-                        icon: "calendar",
-                        title: snapshot.secondary?.windowDurationMins == 10_080 ? "Weekly Limit" : snapshot.secondary?.displayName ?? "Weekly Limit",
-                        window: snapshot.secondary,
-                        showsWeekScale: snapshot.secondary?.windowDurationMins == 10_080,
-                        displayMode: displayMode
-                    )
                 }
             } else if let message {
                 Text(message)
@@ -54,6 +36,8 @@ struct ProviderUsageSectionView<Accessory: View>: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .statJackCardBackground()
+            } else {
+                EmptyStatusView(message: "Codex should be installed and logged in.")
             }
 
             accessory()
@@ -61,177 +45,216 @@ struct ProviderUsageSectionView<Accessory: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var statusText: String {
-        statusLabel ?? (snapshot == nil ? "Waiting" : "Live")
-    }
-
-    private var statusColor: Color {
-        switch statusText {
-        case "Live":
-            return .green
-        case "Snapshot", "Running":
-            return .orange
-        default:
-            return .secondary
+    private func quotaName(for window: RateLimitWindow?, standardMinutes: Int, standardName: String) -> String {
+        guard let window, let duration = window.windowDurationMins, duration != standardMinutes else {
+            return standardName
         }
+        return "\(window.displayName) quota"
     }
 }
 
-struct RateLimitResetCreditsCardView: View {
-    let summary: RateLimitResetCreditsSummary
+struct UsageCreditCardsView: View {
+    let credits: CreditsSnapshot?
+    let resets: RateLimitResetCreditsSummary?
+    @State private var showsAllResetDates = false
 
+    private let maximumVisibleDates = 3
     private let columns = Array(
         repeating: GridItem(.flexible(minimum: 0), spacing: 6),
         count: 3
     )
 
-    private var credits: [RateLimitResetCredit] {
-        summary.credits ?? []
-    }
-
-    private var availabilityText: String {
-        "\(summary.availableCount) available"
-    }
-
-    private var emptyText: String {
-        if summary.availableCount == 0 {
-            return "No resets available"
-        }
-        return "Reset details are currently unavailable"
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            CardHeaderView(
-                icon: "arrow.counterclockwise.circle",
-                title: "Usage Limit Resets",
-                trailing: availabilityText
-            )
-
-            if credits.isEmpty {
-                Text(emptyText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                TimelineView(.periodic(from: .now, by: 60)) { context in
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
-                        ForEach(credits) { credit in
-                            RateLimitResetCreditTagView(
-                                credit: credit,
-                                referenceDate: context.date
-                            )
+        Grid(horizontalSpacing: 10) {
+            GridRow {
+                if let credits {
+                    let balance = credits.balance.flatMap { Decimal(string: $0, locale: Locale(identifier: "en_US_POSIX")) }
+                    summaryCard(
+                        title: "Credits",
+                        value: credits.unlimited ? "Unlimited" : credits.balance ?? (credits.hasCredits ? "Available" : "0"),
+                        isAvailable: credits.unlimited || (balance.map { $0 > 0 } ?? credits.hasCredits)
+                    ) {
+                        EmptyView()
+                    }
+                }
+                if let resets {
+                    let dates = resets.credits ?? []
+                    let hint = resets.availableCount > 0 && dates.isEmpty ? "Reset details are currently unavailable" : ""
+                    summaryCard(
+                        title: "Usage Limit Resets",
+                        value: resets.availableCount.formatted(),
+                        isAvailable: resets.availableCount > 0
+                    ) {
+                        if !dates.isEmpty {
+                            resetDates(dates)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .help(hint)
+                    .accessibilityHint(hint)
                 }
             }
         }
-        .statusSectionCard()
+    }
+
+    private func resetDates(_ dates: [RateLimitResetCredit]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
+                    ForEach(dates.prefix(showsAllResetDates ? dates.count : maximumVisibleDates)) { credit in
+                        RateLimitResetCreditDateView(credit: credit, referenceDate: context.date)
+                    }
+                }
+            }
+
+            if dates.count > maximumVisibleDates {
+                Button {
+                    showsAllResetDates.toggle()
+                } label: {
+                    Text(showsAllResetDates ? "Show less" : "Show all")
+                        .font(.system(size: 10, weight: .medium))
+                        .underline()
+                        .frame(minHeight: 22, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showsAllResetDates ? "Show fewer reset dates" : "Show all \(dates.count) reset dates")
+            }
+        }
+        .padding(.top, 3)
+    }
+
+    private func summaryCard<Details: View>(
+        title: String,
+        value: String,
+        isAvailable: Bool,
+        @ViewBuilder details: () -> Details
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: StatusSectionLayout.titleFontSize, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text(value)
+                    .font(.system(size: 18, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(isAvailable ? Color.green : .white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+            }
+            .accessibilityElement(children: .combine)
+
+            details()
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(12)
+        .statJackCardBackground()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Usage limit resets")
     }
 }
 
-private struct RateLimitResetCreditTagView: View {
+private struct RateLimitResetCreditDateView: View {
     let credit: RateLimitResetCredit
     let referenceDate: Date
+    @State private var showsExpiryDetails = false
 
     var body: some View {
-        expirationText
-            .font(.system(size: 10, weight: .semibold))
+        let details = expiryDetails
+        Text(dateText)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.secondary)
             .lineLimit(1)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .minimumScaleFactor(0.75)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 4)
             .frame(maxWidth: .infinity)
-            .background {
-                Capsule()
-                    .fill(Color.green.opacity(0.09))
-                    .overlay {
-                        Capsule()
-                            .stroke(Color.green.opacity(0.22), lineWidth: 0.5)
+            .background(.white.opacity(0.08), in: Capsule())
+            .contentShape(Rectangle())
+            .onHover { showsExpiryDetails = $0 }
+            .overlay(alignment: .bottomTrailing) {
+                if showsExpiryDetails {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(details.title)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.primary)
+
+                        if let remaining = details.remaining {
+                            Text(remaining)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(.primary.opacity(0.15), lineWidth: 0.5)
+                    }
+                    .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
+                    .offset(y: -24)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(accessibilityText)
+            .zIndex(showsExpiryDetails ? 1 : 0)
+            .accessibilityLabel(details.remaining.map { "\(details.title). \($0)" } ?? details.title)
     }
 
-    private var accessibilityText: String {
-        guard let expirationDate = credit.expirationDate else {
-            return "No expiration date"
-        }
-
-        let date = expirationDate.formatted(.dateTime.month(.wide).day())
-        let remaining = credit.expirationText(relativeTo: referenceDate)
-        if remaining == "Expired" {
-            return "Expired \(date)"
-        }
-        return "Expires \(date), \(remaining) remaining"
+    private var dateText: String {
+        credit.expirationDate?.formatted(.dateTime.month(.abbreviated).day()) ?? "No expiry"
     }
 
-    private var expirationText: Text {
+    private var expiryDetails: (title: String, remaining: String?) {
         guard let expirationDate = credit.expirationDate else {
-            return Text("No expiry")
-                .foregroundColor(.secondary)
+            return ("No expiration date", nil)
         }
 
-        return Text(expirationDate, format: .dateTime.month(.abbreviated).day())
-            .foregroundColor(.white)
-        + Text(" · \(credit.expirationText(relativeTo: referenceDate))")
-            .foregroundColor(.secondary)
+        let date = expirationDate.formatted(date: .abbreviated, time: .shortened)
+        if expirationDate <= referenceDate {
+            return ("Expired \(date)", nil)
+        }
+        return ("Expires \(date)", "\(credit.expirationText(relativeTo: referenceDate)) remaining")
     }
 }
 
 private struct LimitCardView: View {
-    let icon: String
-    let title: String
+    let quotaName: String
     let window: RateLimitWindow?
-    let showsWeekScale: Bool
     let displayMode: LimitDisplayMode
+    private static let minimumHeight: CGFloat = 110
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
-                HStack(spacing: 7) {
-                    Image(systemName: icon)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(tintColor)
-                        .frame(width: 16)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(displayMode == .remaining ? "\(quotaName) left" : "\(quotaName) used")
+                    .font(.system(size: StatusSectionLayout.titleFontSize, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
 
-                    Text(title)
-                        .font(.system(size: StatusSectionLayout.titleFontSize, weight: .semibold))
-                }
+                Text(percentText)
+                    .font(.system(size: 26, weight: .bold, design: .monospaced))
+                    .foregroundStyle(tintColor)
+                    .accessibilityLabel(window == nil ? "Usage unavailable" : "\(percentText) \(displayMode.title.lowercased())")
 
-                Spacer(minLength: 8)
-
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(percentText)
-                        .font(.system(size: 15, weight: .bold, design: .monospaced))
-                        .foregroundStyle(tintColor)
-                }
-            }
-
-            if showsWeekScale {
-                SegmentedUsageBarView(value: displayMode.barValue(for: window), tint: tintColor)
-            } else {
-                UsageBarView(value: displayMode.barValue(for: window), tint: tintColor)
-            }
-
-            TimelineView(.periodic(from: .now, by: 60)) { context in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    resetText(relativeTo: context.date)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-
-                    Spacer(minLength: 8)
-
-                    Text(paceText)
+                if window?.remainingPercent == 0 {
+                    Text("Limit reached")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(tintColor)
-                        .lineLimit(1)
                 }
             }
+
+            Spacer(minLength: 10)
+
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                resetDetails(relativeTo: context.date)
+            }
         }
+        .frame(
+            minWidth: 0,
+            maxWidth: .infinity,
+            minHeight: Self.minimumHeight - 2 * StatusSectionLayout.contentPadding,
+            maxHeight: .infinity,
+            alignment: .topLeading
+        )
         .statusSectionCard()
     }
 
@@ -240,126 +263,24 @@ private struct LimitCardView: View {
         return "\(percent)%"
     }
 
-    private func resetText(relativeTo referenceDate: Date) -> Text {
-        guard let resetDate = window?.resetDate else {
-            return Text("Resets unavailable")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundColor(.secondary)
+    private func resetDetails(relativeTo referenceDate: Date) -> some View {
+        let countdown = window?.detailedResetText(relativeTo: referenceDate)
+        let title = countdown.map { $0 == "now" ? "Resets now" : "Resets in \($0)" } ?? "Reset time unavailable"
+        let exactTime = window?.resetDate.map { date in
+            "Reset time: \(date.formatted(date: .abbreviated, time: .shortened))"
         }
+        let accessibleTitle = exactTime.map { "\(title). \($0)" } ?? title
 
-        let components = resetTextComponents(
-            for: resetDate,
-            relativeTo: referenceDate
-        )
-
-        return Text(components.relative == "now" ? "Resets " : "Resets in ")
-            .font(.system(size: 11, weight: .medium))
-            .foregroundColor(.secondary)
-        + Text(components.relative)
-            .font(.system(size: 11, weight: .bold))
-            .foregroundColor(.white)
-        + Text(" at ")
-            .font(.system(size: 11, weight: .medium))
-            .foregroundColor(.secondary)
-        + Text(components.absolute)
-            .font(.system(size: 11, weight: .bold))
-            .foregroundColor(.white)
-    }
-
-    private func resetTextComponents(
-        for resetDate: Date,
-        relativeTo referenceDate: Date
-    ) -> (relative: String, absolute: String) {
-        let relativeText = window?.detailedResetText(relativeTo: referenceDate) ?? "now"
-        let timeText = resetDate.formatted(date: .omitted, time: .shortened)
-        let absoluteText: String
-
-        if window?.windowDurationMins == 300 {
-            absoluteText = timeText
-        } else {
-            let dateText = resetDate.formatted(.dateTime.month(.abbreviated).day())
-            absoluteText = "\(dateText), \(timeText)"
-        }
-
-        return (relativeText, absoluteText)
-    }
-
-    private var paceText: String {
-        guard let window else { return "Waiting" }
-        return "Quota: \(window.pace.title)"
+        return Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .help(exactTime ?? "")
+            .accessibilityLabel(accessibleTitle)
     }
 
     private var tintColor: Color {
         displayMode.tint(for: window)
-    }
-
-}
-
-struct UsageBarView: View {
-    static func fillWidth(value: Double, width: CGFloat) -> CGFloat {
-        value > 0 ? min(width, max(6, width * value)) : 0
-    }
-
-    let value: Double
-    let tint: Color
-
-    var body: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Color.primary.opacity(0.08))
-
-                Capsule()
-                    .fill(tint)
-                    .frame(width: Self.fillWidth(value: value, width: geometry.size.width))
-            }
-        }
-        .frame(height: 6)
-    }
-}
-
-struct SegmentedUsageBarView: View {
-    let value: Double
-    let tint: Color
-
-    private let segmentCount = 7
-    private let segmentHeight: CGFloat = 6
-
-    var body: some View {
-        HStack(spacing: 3) {
-            ForEach(0..<segmentCount, id: \.self) { index in
-                GeometryReader { geometry in
-                    let ratio = fillRatio(for: index)
-
-                    Capsule()
-                        .fill(ratio >= 1 ? tint : Color.primary.opacity(0.08))
-                        .overlay(alignment: .leading) {
-                            if ratio > 0, ratio < 1 {
-                                Capsule()
-                                    .fill(tint)
-                                    .frame(
-                                        width: min(
-                                            geometry.size.width,
-                                            max(segmentHeight, geometry.size.width * ratio)
-                                        )
-                                    )
-                            }
-                        }
-                        .clipShape(Capsule())
-                }
-                .frame(height: segmentHeight)
-            }
-        }
-        .frame(height: segmentHeight)
-    }
-
-    private func fillRatio(for index: Int) -> Double {
-        let clamped = min(max(value, 0), 1)
-        let segmentStart = Double(index) / Double(segmentCount)
-        let segmentEnd = Double(index + 1) / Double(segmentCount)
-
-        if clamped >= segmentEnd { return 1 }
-        if clamped <= segmentStart { return 0 }
-        return (clamped - segmentStart) / (segmentEnd - segmentStart)
     }
 }
