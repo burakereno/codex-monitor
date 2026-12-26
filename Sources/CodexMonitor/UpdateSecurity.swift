@@ -218,7 +218,7 @@ enum UpdateSecurity {
         details=$(/usr/bin/codesign -dv --verbose=4 "$app" 2>&1) || fail "could not read app signature"
         team=$(printf '%s\n' "$details" | /usr/bin/sed -n 's/^TeamIdentifier=//p' | /usr/bin/tail -1)
         [ "$team" = "$EXPECTED_TEAM_ID" ] || fail "app TeamIdentifier mismatch"
-        requirement="=identifier \"$EXPECTED_BUNDLE_ID\" and anchor apple generic and certificate leaf[subject.OU] = \"$EXPECTED_TEAM_ID\""
+        requirement="=identifier \"$EXPECTED_BUNDLE_ID\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$EXPECTED_TEAM_ID\""
         /usr/bin/codesign --verify --deep --strict -R "$requirement" "$app" || fail "designated requirement failed"
         /usr/sbin/spctl --assess --type execute --verbose=4 "$app" || fail "Gatekeeper rejected app"
     }
@@ -237,7 +237,7 @@ enum UpdateSecurity {
     ACTUAL_SHA256=$(/usr/bin/shasum -a 256 "$DMG" | /usr/bin/awk '{print $1}') || fail "could not hash DMG"
     [ "$ACTUAL_SHA256" = "$EXPECTED_SHA256" ] || fail "DMG SHA-256 mismatch"
 
-    /usr/bin/codesign --verify --strict --verbose=2 "$DMG" || fail "strict DMG signature verification failed"
+    /usr/bin/codesign --verify --strict -R "=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"66K3EFBVB6\"" --verbose=2 "$DMG" || fail "strict DMG signature verification failed"
     DMG_DETAILS=$(/usr/bin/codesign -dv --verbose=4 "$DMG" 2>&1) || fail "could not read DMG signature"
     DMG_TEAM=$(printf '%s\n' "$DMG_DETAILS" | /usr/bin/sed -n 's/^TeamIdentifier=//p' | /usr/bin/tail -1)
     [ "$DMG_TEAM" = "$EXPECTED_TEAM_ID" ] || fail "DMG TeamIdentifier mismatch"
@@ -263,12 +263,14 @@ enum UpdateSecurity {
     /usr/bin/open -n "$TARGET" --args --codex-monitor-update "$UPDATE_ID" || fail "launch failed"
     LAUNCHED=0
     for _ in $(/usr/bin/seq 1 200); do
-        if [ -f "$WORK_DIR/ready" ]; then
+        if [ -f "$WORK_DIR/ready" ] && [ ! -L "$WORK_DIR/ready" ]; then
             { read -r pid; IFS= read -r version; IFS= read -r path; } < "$WORK_DIR/ready"
             if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ "$version" = "$EXPECTED_VERSION" ] &&
                 [ "$path" = "$TARGET" ] && /bin/kill -0 "$pid" 2>/dev/null; then
-                /bin/sleep 1
-                /bin/kill -0 "$pid" 2>/dev/null || break
+                for _ in $(/usr/bin/seq 1 11); do
+                    [ "$(/bin/ps -ww -p "$pid" -o comm=)" = "$TARGET/Contents/MacOS/$EXECUTABLE_NAME" ] || fail "process changed during startup"
+                    /bin/sleep 0.5
+                done
                 LAUNCHED=1
                 break
             fi
