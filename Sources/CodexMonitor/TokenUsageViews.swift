@@ -1,40 +1,54 @@
 import AppKit
 import SwiftUI
 
-struct DailyUsageCardView: View {
+private struct DailyUsageChartView: View {
     let days: [DailyTokenUsage]
+    @Environment(\.calendar) private var calendar
+
+    private var spansMonths: Bool {
+        guard let first = days.first, let last = days.last else { return false }
+        return !calendar.isDate(first.date, equalTo: last.date, toGranularity: .month)
+    }
 
     private var scale: DailyUsageBarScale {
         DailyUsageBarScale(tokenCounts: days.map(\.totalTokens))
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            CardHeaderView(
-                icon: "chart.bar",
-                title: "Daily Usage on This Mac",
-                trailing: "15d"
-            )
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Daily trend")
+                .font(.system(size: 12, weight: .semibold))
 
-            HStack(alignment: .bottom, spacing: 4) {
+            HStack(alignment: .bottom, spacing: days.count > 15 ? 1 : 4) {
                 let chartScale = scale
-                ForEach(days) { day in
+                let showsMonths = spansMonths
+                ForEach(Array(days.enumerated()), id: \.element.id) { index, day in
                     DailyUsageBarView(
                         day: day,
                         scale: chartScale,
-                        tooltipHorizontalOffset: tooltipHorizontalOffset(for: day)
+                        monthLabel: showsMonths ? monthLabel(at: index) : nil,
+                        isToday: day.id == days.last?.id,
+                        compactLabels: days.count > 15,
+                        tooltipAlignment: tooltipAlignment(at: index)
                     )
                 }
             }
-            .frame(height: 80, alignment: .bottom)
         }
-        .statusSectionCard()
     }
 
-    private func tooltipHorizontalOffset(for day: DailyTokenUsage) -> CGFloat {
-        if day.id == days.first?.id { return 24 }
-        if day.id == days.last?.id { return -24 }
-        return 0
+    private func monthLabel(at index: Int) -> String {
+        let date = days[index].date
+        guard index == 0 || !calendar.isDate(days[index - 1].date, equalTo: date, toGranularity: .month) else {
+            return ""
+        }
+        return date.formatted(.dateTime.month(.abbreviated))
+    }
+
+    private func tooltipAlignment(at index: Int) -> HorizontalAlignment {
+        let edgeCount = min(4, days.count / 2)
+        if index < edgeCount { return .leading }
+        if index >= days.count - edgeCount { return .trailing }
+        return .center
     }
 }
 
@@ -95,12 +109,11 @@ enum DailyUsageBarMetrics {
 private struct DailyUsageBarView: View {
     let day: DailyTokenUsage
     let scale: DailyUsageBarScale
-    let tooltipHorizontalOffset: CGFloat
+    let monthLabel: String?
+    let isToday: Bool
+    let compactLabels: Bool
+    let tooltipAlignment: HorizontalAlignment
     @State private var isHovered = false
-
-    private var ratio: Double {
-        min(max(Double(day.totalTokens) / Double(scale.displayMaximumTokens), 0), 1)
-    }
 
     private var isCapped: Bool {
         scale.isCapped(day.totalTokens)
@@ -111,10 +124,6 @@ private struct DailyUsageBarView: View {
             for: day.totalTokens,
             relativeTo: scale.displayMaximumTokens
         )
-    }
-
-    private var isMonday: Bool {
-        Calendar.current.component(.weekday, from: day.date) == 2
     }
 
     var body: some View {
@@ -136,62 +145,65 @@ private struct DailyUsageBarView: View {
                     }
                 }
                 .frame(height: DailyUsageBarMetrics.plotHeight, alignment: .bottom)
-                .overlay(alignment: .bottom) {
+                .overlay(alignment: Alignment(horizontal: tooltipAlignment, vertical: .bottom)) {
                     if isHovered {
-                        Text("\(day.totalTokens.formatted()) tokens")
-                            .font(.system(size: 9, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .fixedSize()
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background {
-                                Capsule()
-                                    .fill(Color(nsColor: .controlBackgroundColor))
-                                    .overlay {
-                                        Capsule()
-                                            .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
-                                    }
-                                    .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
-                                }
-                            .offset(x: tooltipHorizontalOffset, y: -(barHeight + 7))
+                        tooltip
+                            .offset(y: -barHeight - 6)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                     }
                 }
 
-            Text(day.date.formatted(.dateTime.weekday(.abbreviated)))
-                .font(.system(size: 9, weight: isMonday ? .bold : .medium))
-                .foregroundStyle(isMonday ? Color.green : Color.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.55)
-                .frame(height: 12)
-        }
-        .frame(maxWidth: .infinity, minHeight: 75, maxHeight: 75, alignment: .bottom)
-        .overlay(alignment: .leading) {
-            if isMonday {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.10))
-                    .frame(width: 0.5, height: DailyUsageBarMetrics.plotHeight)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .offset(x: -2)
-                    .accessibilityHidden(true)
+            VStack(spacing: 1) {
+                if let monthLabel {
+                    Text(monthLabel)
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                        .frame(height: 10)
+                }
+
+                Text(day.date, format: .dateTime.day())
+                    .font(.system(size: compactLabels ? 8 : 9, weight: isToday ? .bold : .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(height: 12)
             }
         }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .bottom)
         .contentShape(Rectangle())
-        .onHover { hovering in
-            isHovered = hovering
-        }
+        .onHover { isHovered = $0 }
         .zIndex(isHovered ? 1 : 0)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(day.date.formatted(date: .complete, time: .omitted))
         .accessibilityValue(accessibilityValue)
     }
 
+    private var tooltip: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("\(day.totalTokens.formatted()) tokens")
+                .font(.system(size: 10, weight: .semibold))
+
+            Text(day.date.formatted(date: .abbreviated, time: .omitted))
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.secondary)
+        }
+        .fixedSize()
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+        .overlay {
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(.primary.opacity(0.15), lineWidth: 0.5)
+        }
+        .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
+    }
+
     private var barColor: Color {
-        if day.totalTokens == 0 { return Color.primary.opacity(0.10) }
-        if isCapped { return .orange }
-        if scale.hasCappedOutlier { return .green }
-        if ratio >= 0.72 { return .orange }
-        return .green
+        day.totalTokens == 0 ? .white.opacity(0.10) : .white
     }
 
     private var accessibilityValue: String {
@@ -215,102 +227,118 @@ private struct DailyUsageScaleBreakShape: Shape {
 
 struct TokenUsageCardView: View {
     let summary: CodexUsageSummary
+    @Binding var period: CodexUsagePeriod
+    private let modelPercentageWidth: CGFloat = 42
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            CardHeaderView(icon: "number", title: "Token Usage on This Mac", trailing: nil)
+        let usage = summary[period]
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Token usage on this Mac")
+                .font(.system(size: StatusSectionLayout.titleFontSize, weight: .semibold))
 
-            Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 6) {
-                GridRow {
-                    Text("")
-                    tokenHeader("Input")
-                    tokenHeader("Output")
-                    tokenHeader("Cache")
-                    tokenHeader("Total")
-                }
-
-                TokenUsageGridRowView(title: "Today", totals: summary.today)
-                TokenUsageGridRowView(title: "This Month", totals: summary.currentMonth)
-            }
-
-            Divider()
-                .opacity(0.35)
-
-            if summary.modelBreakdown.isEmpty {
-                Text("No model usage yet")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-            } else {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("Model Usage")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-
-                    ForEach(summary.modelBreakdown) { usage in
-                        HStack(spacing: 8) {
-                            Text(displayModelName(usage.model))
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.78)
-
-                            Spacer(minLength: 8)
-
-                            Text(formattedTokenCount(usage.totalTokens))
-                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.72)
-
-                            Text("\(usage.percentage)%")
-                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 42, alignment: .trailing)
-                        }
-                    }
+            Picker("Usage period", selection: $period) {
+                ForEach(CodexUsagePeriod.allCases, id: \.self) { option in
+                    Text(option.title).tag(option)
                 }
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.regular)
+            .frame(maxWidth: .infinity)
+
+            totalsView(usage.totals)
+
+            if period != .today {
+                Divider().opacity(0.35)
+                DailyUsageChartView(days: usage.dailyUsage)
+                    .id(period)
+            }
+
+            Divider().opacity(0.35)
+            modelUsageView(usage.modelBreakdown)
         }
         .statusSectionCard()
     }
 
-    private func tokenHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(.tertiary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.72)
-    }
-
-    private func displayModelName(_ model: String) -> String {
-        model == "unknown" ? "Unknown model" : model
-    }
-}
-
-private struct TokenUsageGridRowView: View {
-    let title: String
-    let totals: TokenUsageTotals
-
-    var body: some View {
-        GridRow {
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .gridColumnAlignment(.leading)
-
-            tokenValue(totals.inputTokens)
-            tokenValue(totals.outputTokens)
-            tokenValue(totals.cachedInputTokens)
-            tokenValue(totals.totalTokens)
+    private func totalsView(_ totals: TokenUsageTotals) -> some View {
+        VStack(spacing: 7) {
+            tokenMetric("Total", count: totals.totalTokens, isTotal: true)
+            Divider().opacity(0.35)
+            tokenMetric("Input", count: totals.inputTokens)
+            tokenMetric("Cache", count: totals.cachedInputTokens)
+                .help("Cached tokens included in input")
+            tokenMetric("Output", count: totals.outputTokens)
         }
     }
 
-    private func tokenValue(_ value: Int) -> some View {
-        Text(formattedTokenCount(value))
-            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-            .foregroundStyle(value == 0 ? .secondary : .primary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
+    private func tokenMetric(_ title: String, count: Int, isTotal: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(title)
+                .font(.system(size: 12, weight: isTotal ? .semibold : .medium))
+                .foregroundStyle(isTotal ? .primary : .secondary)
+
+            Spacer(minLength: 8)
+
+            Text(count, format: .number)
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .foregroundStyle(isTotal ? Color.white : .secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title), \(count.formatted()) tokens")
+    }
+
+    private func modelUsageView(_ models: [ModelTokenUsage]) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Text("Usage by model")
+                    .font(.system(size: 12, weight: .semibold))
+
+                if !models.isEmpty {
+                    Spacer(minLength: 8)
+
+                    Text("Tokens")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+
+                    Text("%")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: modelPercentageWidth, alignment: .trailing)
+                        .accessibilityLabel("Percentage of tokens")
+                        .help("Share of tokens used in the selected period")
+                }
+            }
+
+            if models.isEmpty {
+                Text("No model usage in this period")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(models) { usage in
+                    let name = usage.model == "unknown" ? "Unknown model" : usage.model ?? "Other"
+                    HStack(spacing: 8) {
+                        Text(name)
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                            .help(name)
+
+                        Spacer(minLength: 8)
+
+                        Text(formattedTokenCount(usage.totalTokens))
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .lineLimit(1)
+
+                        Text("\(usage.percentage)%")
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .frame(width: modelPercentageWidth, alignment: .trailing)
+                    }
+                    .foregroundStyle(.secondary)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(name), \(usage.totalTokens.formatted()) tokens, \(usage.percentage) percent")
+                }
+            }
+        }
     }
 }

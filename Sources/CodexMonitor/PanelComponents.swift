@@ -18,15 +18,6 @@ enum LimitDisplayMode: String, CaseIterable, Identifiable {
         }
     }
 
-    var description: String {
-        switch self {
-        case .remaining:
-            return "Bars and values show remaining quota"
-        case .used:
-            return "Bars and values show consumed quota"
-        }
-    }
-
     func percent(for window: RateLimitWindow?) -> Int? {
         switch self {
         case .remaining:
@@ -34,10 +25,6 @@ enum LimitDisplayMode: String, CaseIterable, Identifiable {
         case .used:
             return window.map { 100 - $0.remainingPercent }
         }
-    }
-
-    func barValue(for window: RateLimitWindow?) -> Double {
-        Double(percent(for: window) ?? 0) / 100
     }
 
     func tint(for window: RateLimitWindow?) -> Color {
@@ -95,6 +82,10 @@ enum StatusSectionLayout {
     static let titleFontSize: CGFloat = 12
 }
 
+enum PanelIconStyle {
+    static let foreground = Color.white.opacity(0.5)
+}
+
 extension View {
     func statJackCardBackground(cornerRadius: CGFloat = 10) -> some View {
         modifier(StatJackCardBackground(cornerRadius: cornerRadius))
@@ -123,62 +114,6 @@ func formattedTokenCount(_ value: Int) -> String {
     return "\(value)"
 }
 
-struct CardHeaderView: View {
-    let icon: String
-    let title: String
-    let trailing: String?
-
-    var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.green)
-                .frame(width: 15)
-
-            Text(title)
-                .font(.system(size: StatusSectionLayout.titleFontSize, weight: .semibold))
-
-            Spacer(minLength: 8)
-
-            if let trailing {
-                Text(trailing)
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.green)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background {
-                        Capsule()
-                            .fill(Color.green.opacity(0.12))
-                    }
-            }
-        }
-    }
-}
-
-struct LastUpdatedCardView: View {
-    let text: String
-    let isRefreshing: Bool
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: isRefreshing ? "arrow.triangle.2.circlepath" : "clock")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 14)
-
-            Text(isRefreshing ? "Refreshing Codex" : text)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            Spacer()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .statJackCardBackground(cornerRadius: 8)
-    }
-}
-
 struct EmptyStatusView: View {
     let message: String
 
@@ -186,8 +121,8 @@ struct EmptyStatusView: View {
         VStack(spacing: 8) {
             Image(systemName: "clock.badge.questionmark")
                 .font(.largeTitle)
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PanelIconStyle.foreground)
+                .accessibilityHidden(true)
 
             Text("No Status Yet")
                 .font(.headline)

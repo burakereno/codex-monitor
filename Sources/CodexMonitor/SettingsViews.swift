@@ -23,86 +23,31 @@ struct SettingsSectionView<Content: View>: View {
     }
 }
 
-struct SettingsPickerRowView: View {
+struct SettingsPickerRowView<Options: View>: View {
     let icon: String
     let title: String
-    let subtitle: String
     @Binding var selection: String
-    private let pickerWidth: CGFloat = 136
+    @ViewBuilder let options: () -> Options
+    private let pickerWidth: CGFloat = 176
 
     var body: some View {
         HStack(spacing: 9) {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PanelIconStyle.foreground)
                 .frame(width: 20)
+                .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-
-                Text(subtitle)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Spacer(minLength: 8)
-
-            Picker("", selection: $selection) {
-                ForEach(LimitDisplayMode.allCases) { mode in
-                    Text(mode.title).tag(mode.rawValue)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .controlSize(.small)
-            .fixedSize()
-            .frame(width: pickerWidth, alignment: .trailing)
-        }
-        .padding(.vertical, 3)
-        .frame(maxWidth: .infinity, alignment: .trailing)
-    }
-}
-
-struct SettingsMenuBarVersionRowView: View {
-    let icon: String
-    let title: String
-    let subtitle: String
-    @Binding var selection: String
-    private let pickerWidth: CGFloat = 136
-
-    var body: some View {
-        HStack(spacing: 9) {
-            Image(systemName: icon)
+            Text(title)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 20)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-
-                Text(subtitle)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
 
             Spacer(minLength: 8)
 
-            Picker("", selection: $selection) {
-                ForEach(MenuBarDisplayVersion.allCases) { version in
-                    Text(version.title).tag(version.rawValue)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .controlSize(.small)
-            .fixedSize()
-            .frame(width: pickerWidth, alignment: .trailing)
+            Picker(title, selection: $selection, content: options)
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.regular)
+                .frame(width: pickerWidth, height: 28, alignment: .trailing)
         }
         .padding(.vertical, 3)
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -112,7 +57,6 @@ struct SettingsMenuBarVersionRowView: View {
 struct SettingsToggleRowView: View {
     let icon: String
     let title: String
-    let subtitle: String
     @Binding var isOn: Bool
     var disabled = false
 
@@ -120,23 +64,17 @@ struct SettingsToggleRowView: View {
         HStack(spacing: 9) {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(disabled ? .tertiary : .secondary)
+                .foregroundStyle(PanelIconStyle.foreground)
                 .frame(width: 20)
+                .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(disabled ? .tertiary : .primary)
-
-                Text(subtitle)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-            }
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(disabled ? .tertiary : .primary)
 
             Spacer(minLength: 8)
 
-            Toggle("", isOn: $isOn)
+            Toggle(title, isOn: $isOn)
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
@@ -155,8 +93,9 @@ struct SettingsInfoRowView: View {
         HStack(spacing: 9) {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PanelIconStyle.foreground)
                 .frame(width: 20)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -178,57 +117,114 @@ struct SettingsInfoRowView: View {
 
 struct SettingsAboutCardView: View {
     @ObservedObject var updater: UpdateChecker
-    @Environment(\.colorScheme) private var colorScheme
+    let cliPath: String?
+    @State private var showsDiagnostics = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text("ABOUT")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(headerForeground)
-                    .tracking(0.5)
-
-                Spacer(minLength: 8)
-
-                updateCheckButton
-            }
-
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
+            SettingsSectionView(title: "ABOUT") {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
-                        Text("Codex Monitor")
-                            .font(.system(size: 13, weight: .bold))
-
                         Text("Version \(updater.currentVersion)")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 12, weight: .semibold))
+
+                        Spacer(minLength: 8)
+
+                        if !updater.isChecking, updater.updateAvailable, let latestVersion = updater.latestVersion {
+                            UpdateButton(version: latestVersion)
+                        } else {
+                            updateCheckButton
+                        }
                     }
 
-                    Text("Lightweight Codex usage monitor for macOS")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                    updateErrorDetails
 
-                    updateStatusText
+                    Divider().opacity(0.35)
+
+                    githubLink
+
+                    Divider().opacity(0.35)
+
+                    diagnostics
                 }
+            }
+
+            quitButton
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+
+    private var githubLink: some View {
+        Link(destination: UpdateChecker.repositoryPage) {
+            HStack {
+                Text("Star on GitHub")
+                    .font(.system(size: 12, weight: .semibold))
 
                 Spacer(minLength: 8)
 
-                if updater.updateAvailable, let latestVersion = updater.latestVersion {
-                    UpdateButton(version: latestVersion)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(PanelIconStyle.foreground)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 24)
+            .contentShape(Rectangle())
+        }
+        .help("Open the Codex Monitor repository in your browser")
+    }
+
+    private var diagnostics: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                showsDiagnostics.toggle()
+            } label: {
+                HStack {
+                    Text("Diagnostics")
+                        .font(.system(size: 12, weight: .semibold))
+
+                    Spacer(minLength: 8)
+
+                    Image(systemName: showsDiagnostics ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(PanelIconStyle.foreground)
+                        .accessibilityHidden(true)
                 }
+                .frame(minHeight: 24)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(showsDiagnostics ? "Expanded" : "Collapsed")
+
+            if showsDiagnostics {
+                SettingsInfoRowView(
+                    icon: "terminal",
+                    title: "Codex CLI path",
+                    subtitle: cliPath ?? "Unavailable"
+                )
+                .help(cliPath ?? "Codex CLI path unavailable")
+
+                Text("Codex Monitor uses the CLI to read account limits.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 29)
             }
         }
-        .padding(12)
-        .background {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(cardFill)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(cardHighlight, lineWidth: 0.5)
-                }
-                .shadow(color: cardShadow, radius: 8, y: 2)
+    }
+
+    private var quitButton: some View {
+        Button {
+            NSApplication.shared.terminate(nil)
+        } label: {
+            Image(systemName: "power")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(PanelIconStyle.foreground)
+                .frame(width: 26, height: 24)
+                .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+                .accessibilityHidden(true)
         }
+        .buttonStyle(.plain)
+        .help("Quit Codex Monitor")
+        .accessibilityLabel("Quit Codex Monitor")
     }
 
     private var updateCheckButton: some View {
@@ -243,20 +239,21 @@ struct SettingsAboutCardView: View {
                 } else {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(PanelIconStyle.foreground)
+                        .accessibilityHidden(true)
                 }
 
                 Text(updateCheckButtonTitle)
                     .font(.system(size: 10, weight: .semibold))
             }
             .foregroundStyle(updateCheckButtonForeground)
-            .frame(width: 86, height: 24)
+            .frame(width: 114, height: 24)
             .background {
                 RoundedRectangle(cornerRadius: 4)
                     .fill(Color.primary.opacity(updater.isChecking ? 0.035 : 0.06))
             }
         }
         .buttonStyle(.plain)
-        .frame(width: 86, height: 24)
         .contentShape(Rectangle())
         .disabled(updater.isChecking)
         .help(updater.isChecking ? "Checking for Updates" : "Check for Updates")
@@ -265,98 +262,24 @@ struct SettingsAboutCardView: View {
     }
 
     private var updateCheckButtonTitle: String {
-        if updater.isChecking { return "Checking" }
+        if updater.isChecking { return "Checking…" }
         if updater.lastError != nil { return "Failed" }
         if updater.isUpToDate && updater.lastCheckCompletedAt != nil { return "Up to date" }
-        return "Check"
+        return "Check for updates"
     }
 
     private var updateCheckButtonForeground: Color {
-        if updater.isChecking { return Color(nsColor: .tertiaryLabelColor) }
+        if updater.isChecking { return .white }
         if updater.lastError != nil { return .red }
         if updater.isUpToDate && updater.lastCheckCompletedAt != nil { return .green }
         return .secondary
     }
 
     @ViewBuilder
-    private var updateStatusText: some View {
-        if updater.isChecking {
-            Text("Checking for updates...")
-                .font(.system(size: 10))
-                .foregroundStyle(.tertiary)
-        } else if let error = updater.installError ?? updater.lastError {
+    private var updateErrorDetails: some View {
+        if !updater.isChecking, let error = updater.installError ?? updater.lastError {
             Text(error).font(.caption).foregroundStyle(.red)
             Link("Download manually", destination: UpdateChecker.releasesPage).font(.caption)
-        } else if updater.updateAvailable, let latestVersion = updater.latestVersion {
-            Text("Version \(latestVersion) available")
-                .font(.system(size: 10))
-                .foregroundStyle(.orange)
-        } else if updater.isUpToDate && updater.lastCheckCompletedAt != nil {
-            Text("Up to date")
-                .font(.system(size: 10))
-                .foregroundStyle(.green)
-        }
-    }
-
-    private var cardFill: Color {
-        if colorScheme == .dark {
-            return Color.black.opacity(0.30)
-        }
-        return Color.black.opacity(0.03)
-    }
-
-    private var cardHighlight: Color {
-        if colorScheme == .dark {
-            return Color.white.opacity(0.07)
-        }
-        return Color.black.opacity(0.045)
-    }
-
-    private var cardShadow: Color {
-        colorScheme == .dark ? Color.black.opacity(0.32) : Color.black.opacity(0.065)
-    }
-
-    private var headerForeground: Color {
-        if colorScheme == .dark {
-            return Color(nsColor: .secondaryLabelColor)
-        }
-        return Color(nsColor: .tertiaryLabelColor)
-    }
-}
-
-struct SettingsUsagePreviewView: View {
-    let snapshot: RateLimitsSnapshot?
-    let displayMode: LimitDisplayMode
-    let showsFiveHourUsage: Bool
-
-    var body: some View {
-        VStack(spacing: 7) {
-            if showsFiveHourUsage {
-                previewRow(title: snapshot?.primary?.shortLabel ?? "5h", window: snapshot?.primary, segmented: false)
-            }
-            previewRow(title: snapshot?.secondary?.shortLabel ?? "W", window: snapshot?.secondary,
-                       segmented: snapshot?.secondary?.windowDurationMins == 10_080)
-        }
-        .padding(.vertical, 2)
-    }
-
-    private func previewRow(title: String, window: RateLimitWindow?, segmented: Bool) -> some View {
-        HStack(spacing: 8) {
-            Text(title)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 42, alignment: .leading)
-
-            if segmented {
-                SegmentedUsageBarView(value: displayMode.barValue(for: window), tint: displayMode.tint(for: window))
-            } else {
-                UsageBarView(value: displayMode.barValue(for: window), tint: displayMode.tint(for: window))
-            }
-
-            Text(displayMode.percent(for: window).map { "\($0)%" } ?? "--")
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .frame(width: 34, alignment: .trailing)
         }
     }
 }

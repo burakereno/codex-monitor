@@ -103,6 +103,6 @@ struct RefreshRegressionTests {
         #expect([0, 1, 2, 3, 4].map(CodexMonitorModel.nextDelay) == [120, 15, 45, 120, 120])
         let window = RateLimitWindow(usedPercent: 100, resetsAt: 10, windowDurationMins: 300)
         #expect(window.compactResetText(relativeTo: Date(timeIntervalSince1970: 11)) == "now")
-        #expect(UsageBarView.fillWidth(value: 0, width: 200) == 0)
+        #expect(LimitDisplayMode.remaining.percent(for: window) == 0)
     }
 }

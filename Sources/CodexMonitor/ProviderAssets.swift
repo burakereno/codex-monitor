@@ -6,27 +6,12 @@ enum TokenProvider: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var displayName: String {
-        switch self {
-        case .codex:
-            return "Codex"
-        }
-    }
-
-    var shortName: String {
-        switch self {
-        case .codex:
-            return "Codex"
-        }
-    }
-
     var resourceName: String {
         switch self {
         case .codex:
             return "codex"
         }
     }
-
 }
 
 @MainActor

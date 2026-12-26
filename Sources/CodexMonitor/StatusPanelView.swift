@@ -13,11 +13,10 @@ struct StatusPanelView: View {
     @ObservedObject private var launchAtLogin = LaunchAtLoginPreference.shared
     @ObservedObject private var updater = UpdateChecker.shared
     @State private var showSettings = false
-    @State private var showFooterUpToDate = false
+    @State private var usagePeriod: CodexUsagePeriod = .today
     @State private var headerHeight: CGFloat = 0
     @State private var dashboardContentHeight: CGFloat = 0
     @State private var settingsContentHeight: CGFloat = 0
-    @State private var footerHeight: CGFloat = 0
     @State private var lastReportedHeight: CGFloat = 0
 
     var body: some View {
@@ -72,16 +71,6 @@ struct StatusPanelView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
             .animation(.snappy(duration: 0.24), value: showSettings)
-
-            Divider().opacity(0.5)
-
-            footer
-                .onGeometryChange(for: CGFloat.self) { proxy in
-                    proxy.size.height
-                } action: { height in
-                    footerHeight = height
-                    reportPreferredHeight()
-                }
         }
         .frame(width: StatusPanelLayout.width)
         .preferredColorScheme(.dark)
@@ -114,10 +103,9 @@ struct StatusPanelView: View {
 
     private func reportPreferredHeight() {
         let contentHeight = showSettings ? settingsContentHeight : dashboardContentHeight
-        guard headerHeight > 0, contentHeight > 0, footerHeight > 0 else { return }
+        guard headerHeight > 0, contentHeight > 0 else { return }
 
-        let dividerHeights: CGFloat = 2
-        let preferredHeight = ceil(headerHeight + contentHeight + footerHeight + dividerHeights)
+        let preferredHeight = ceil(headerHeight + contentHeight + 1)
         guard abs(lastReportedHeight - preferredHeight) > 0.5 else { return }
 
         lastReportedHeight = preferredHeight
@@ -126,26 +114,15 @@ struct StatusPanelView: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if model.codexSnapshot == nil, model.codexMessage == nil {
-                EmptyStatusView(message: "Codex should be installed and logged in.")
-            }
-
             ProviderUsageSectionView(
-                provider: .codex,
                 snapshot: model.codexSnapshot,
                 message: model.codexMessage,
-                statusLabel: nil,
                 displayMode: limitDisplayMode,
                 showsFiveHourUsage: showFiveHourUsage
             ) {
                 VStack(spacing: 10) {
-                    if let credits = model.codexSnapshot?.credits {
-                        CardHeaderView(icon: "creditcard", title: "Credits",
-                                       trailing: credits.unlimited ? "Unlimited" : credits.balance ?? (credits.hasCredits ? "Available" : "0"))
-                            .statusSectionCard()
-                    }
-                    if let resetCredits = model.rateLimitResetCredits {
-                        RateLimitResetCreditsCardView(summary: resetCredits)
+                    if model.codexSnapshot?.credits != nil || model.rateLimitResetCredits != nil {
+                        UsageCreditCardsView(credits: model.codexSnapshot?.credits, resets: model.rateLimitResetCredits)
                     }
 
                     if model.usageUnavailable {
@@ -154,63 +131,42 @@ struct StatusPanelView: View {
                             .foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if model.lastUsageUpdate == nil {
-                        ProgressView("Reading local usage…").controlSize(.small)
+                        Text("Reading local usage…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                     if model.lastUsageUpdate != nil || model.codexUsageSummary.isIncomplete {
-                        DailyUsageCardView(days: model.codexUsageSummary.dailyUsage)
-
-                        TokenUsageCardView(summary: model.codexUsageSummary)
+                        TokenUsageCardView(summary: model.codexUsageSummary, period: $usagePeriod)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-
-            if let message = updater.installError ?? updater.lastError {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(message).foregroundStyle(.orange)
-                    Link("Download the latest version", destination: UpdateChecker.releasesPage)
-                }.font(.caption)
-            }
-            LastUpdatedCardView(text: lastUpdatedText, isRefreshing: model.isRefreshing)
         }
     }
 
     private var settingsContent: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SettingsSectionView(title: "STARTUP") {
+            SettingsSectionView(title: "GENERAL") {
                 SettingsToggleRowView(
                     icon: "power",
-                    title: "Open at Login",
-                    subtitle: "Open Codex Monitor when you log in",
+                    title: "Open at login",
                     isOn: $launchAtLogin.isEnabled
                 )
-            }
 
-            SettingsSectionView(title: "MENU BAR") {
-                SettingsMenuBarVersionRowView(
-                    icon: "menubar.rectangle",
-                    title: "Display",
-                    subtitle: "Choose menu bar layout",
-                    selection: $menuBarDisplayVersionRaw
-                )
+                if let error = launchAtLogin.lastError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
 
                 Divider()
                     .opacity(0.35)
                     .padding(.vertical, 5)
 
                 SettingsToggleRowView(
-                    icon: "clock.arrow.circlepath",
-                    title: "Reset Times",
-                    subtitle: "Show reset countdowns in the menu bar",
-                    isOn: $showMenuBarResetTimes
-                )
-            }
-
-            SettingsSectionView(title: "DOCK") {
-                SettingsToggleRowView(
                     icon: "dock.rectangle",
-                    title: "Dock Icon",
-                    subtitle: "Show Codex Monitor in the Dock",
+                    title: "Show Dock icon",
                     isOn: $showDockIcon
                 )
 
@@ -220,20 +176,43 @@ struct StatusPanelView: View {
 
                 SettingsToggleRowView(
                     icon: "number.square",
-                    title: "Values",
-                    subtitle: "Show the 5h value on the Dock icon",
+                    title: "Show 5-hour value",
                     isOn: $showDockValues,
                     disabled: !showDockIcon || !showFiveHourUsage
+                )
+                .help("Requires the Dock icon and 5-hour usage")
+            }
+
+            SettingsSectionView(title: "MENU BAR") {
+                SettingsPickerRowView(
+                    icon: "menubar.rectangle",
+                    title: "Menu bar layout",
+                    selection: $menuBarDisplayVersionRaw
+                ) {
+                    ForEach(MenuBarDisplayVersion.allCases) { version in
+                        Text(version.title).tag(version.rawValue)
+                    }
+                }
+                .help("Full adds labels for each quota window")
+
+                Divider()
+                    .opacity(0.35)
+                    .padding(.vertical, 5)
+
+                SettingsToggleRowView(
+                    icon: "clock.arrow.circlepath",
+                    title: "Show reset countdowns",
+                    isOn: $showMenuBarResetTimes
                 )
             }
 
             SettingsSectionView(title: "USAGE") {
                 SettingsToggleRowView(
                     icon: "clock",
-                    title: "5-Hour Usage",
-                    subtitle: "Show in the panel, menu bar and Dock",
+                    title: "Show 5-hour usage",
                     isOn: $showFiveHourUsage
                 )
+                .help("Shows 5-hour usage in the panel, menu bar, and Dock")
 
                 Divider()
                     .opacity(0.35)
@@ -241,46 +220,62 @@ struct StatusPanelView: View {
 
                 SettingsPickerRowView(
                     icon: "chart.bar.xaxis",
-                    title: "Usage Logic",
-                    subtitle: limitDisplayMode.description,
+                    title: "Show quota as",
                     selection: $limitDisplayModeRaw
-                )
+                ) {
+                    ForEach(LimitDisplayMode.allCases) { mode in
+                        Text(mode.title).tag(mode.rawValue)
+                    }
+                }
 
                 Divider()
                     .opacity(0.35)
                     .padding(.vertical, 5)
 
-                SettingsUsagePreviewView(
-                    snapshot: model.codexSnapshot,
-                    displayMode: limitDisplayMode,
-                    showsFiveHourUsage: showFiveHourUsage
-                )
+                Link(destination: URL(string: "https://chatgpt.com/codex/settings/usage")!) {
+                    HStack(spacing: 9) {
+                        Image(systemName: "arrow.up.right.square")
+                            .frame(width: 20)
+                            .foregroundStyle(PanelIconStyle.foreground)
+                            .accessibilityHidden(true)
+
+                        Text("View Codex usage")
+
+                        Spacer(minLength: 0)
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .padding(.vertical, 3)
+                    .contentShape(Rectangle())
+                }
+                .help("Open Codex usage in your browser")
             }
 
-            if let path = model.cliPath {
-                SettingsInfoRowView(icon: "terminal", title: "Codex CLI", subtitle: path)
-                    .help(path)
-            }
-            if let error = launchAtLogin.lastError {
-                Text(error).font(.caption).foregroundStyle(.orange)
-            }
-            SettingsAboutCardView(updater: updater)
+            SettingsAboutCardView(updater: updater, cliPath: model.cliPath)
         }
     }
 
     private var header: some View {
-        HStack {
+        HStack(spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: "gauge.with.dots.needle.50percent")
-                    .font(.system(size: 13, weight: .bold))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(.primary)
+                ProviderIconView(provider: .codex, size: 15)
+                    .foregroundStyle(PanelIconStyle.foreground)
+                    .accessibilityHidden(true)
 
                 Text("Codex Monitor")
                     .font(.system(size: 14, weight: .bold))
             }
+            .fixedSize()
 
-            Spacer()
+            Spacer(minLength: 0)
+
+            if !showSettings {
+                refreshStatus
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                refreshButton
+            }
 
             Button {
                 withAnimation(.snappy(duration: 0.24)) {
@@ -289,7 +284,9 @@ struct StatusPanelView: View {
             } label: {
                 Image(systemName: showSettings ? "xmark.circle.fill" : "gearshape")
                     .font(.system(size: 14))
-                    .foregroundStyle(showSettings ? .primary : .secondary)
+                    .foregroundStyle(PanelIconStyle.foreground)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(showSettings ? "Close Settings" : "Settings")
@@ -299,130 +296,47 @@ struct StatusPanelView: View {
         .padding(.vertical, 10)
     }
 
-    private var footer: some View {
-        HStack(spacing: 10) {
-            Button {
-                Task { await model.refresh() }
-            } label: {
-                HStack(spacing: 6) {
-                    if model.isRefreshing {
-                        ProgressView()
-                            .controlSize(.small)
-                            .frame(width: 14, height: 14)
-                    } else {
-                        Image(systemName: "arrow.clockwise.circle")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 14, height: 14)
-                    }
-
-                    Text(model.isRefreshing ? "Refreshing" : "Refresh")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
+    @ViewBuilder
+    private var refreshStatus: some View {
+        if model.isRefreshing {
+            Text("Refreshing…")
+        } else if model.codexSnapshot != nil, let lastUpdated = model.lastUpdated {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                if context.date.timeIntervalSince(lastUpdated) < 60 {
+                    Text("Updated just now")
+                } else {
+                    Text("Updated \(lastUpdated.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))")
                 }
             }
-            .buttonStyle(.plain)
-            .disabled(model.isRefreshing)
-            .help(model.isRefreshing ? "Refreshing" : "Refresh")
-            .accessibilityLabel("Refresh")
-
-            Link("Dashboard", destination: URL(string: "https://chatgpt.com/codex/settings/usage")!)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .help("Open Codex usage in your browser")
-            Spacer(minLength: 0)
-
-            footerTrailingActions
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-    }
-
-    private var footerTrailingActions: some View {
-        HStack(spacing: 8) {
-            if updater.updateAvailable, let latestVersion = updater.latestVersion {
-                UpdateButton(version: latestVersion)
-            } else {
-                footerVersionStatus
-            }
-
-            Button {
-                NSApplication.shared.terminate(nil)
-            } label: {
-                Text("Quit")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background {
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(Color.primary.opacity(0.06))
-                    }
-            }
-            .buttonStyle(.plain)
+            .help(lastUpdated.formatted(date: .abbreviated, time: .shortened))
+        } else {
+            Text(model.codexMessage == nil ? "Waiting for limits" : "Limits unavailable")
         }
     }
 
-    private var footerVersionStatus: some View {
+    private var refreshButton: some View {
         Button {
-            Task { await updater.checkForUpdates(force: true) }
+            Task { await model.refresh() }
         } label: {
-            HStack(spacing: 6) {
-                if updater.isChecking {
+            Group {
+                if model.isRefreshing {
                     ProgressView()
                         .controlSize(.small)
-                        .frame(width: 14, height: 14)
+                        .frame(width: 12, height: 12)
                 } else {
-                    Image(systemName: "arrow.down.circle")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 14, height: 14)
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(PanelIconStyle.foreground)
                 }
-
-                Text(footerUpdateText)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(footerUpdateColor)
-                    .lineLimit(1)
             }
-            .contentShape(Rectangle())
+            .frame(width: 26, height: 24)
+            .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+            .accessibilityHidden(true)
         }
         .buttonStyle(.plain)
-        .disabled(updater.isChecking)
-        .fixedSize(horizontal: true, vertical: false)
-        .help(updater.isChecking ? "Checking for Updates" : "Check for Updates")
-        .accessibilityLabel("Check for Updates")
-        .animation(.easeInOut(duration: 0.18), value: updater.isChecking)
-        .animation(.easeInOut(duration: 0.18), value: updater.lastCheckCompletedAt)
-        .onChange(of: updater.lastCheckCompletedAt) { _, _ in
-            guard updater.isUpToDate else { showFooterUpToDate = false; return }
-            Task {
-                showFooterUpToDate = true
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                showFooterUpToDate = false
-            }
-        }
-    }
-
-    private var footerUpdateText: String {
-        if updater.isChecking { return "Checking" }
-        if updater.lastError != nil { return "Check failed" }
-        if showFooterUpToDate && updater.isUpToDate { return "Up to date" }
-        return "v\(appVersion)"
-    }
-
-    private var footerUpdateColor: Color {
-        if updater.lastError != nil { return .red }
-        if showFooterUpToDate && updater.isUpToDate { return .green }
-        return .secondary
-    }
-
-    private var lastUpdatedText: String {
-        guard let date = model.lastUpdated else { return "Waiting" }
-        return "Limits updated \(date.formatted(date: .omitted, time: .shortened))"
-    }
-
-    private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
+        .disabled(model.isRefreshing)
+        .help("Refresh Codex usage")
+        .accessibilityLabel("Refresh Codex usage")
     }
 
     private var limitDisplayMode: LimitDisplayMode {

@@ -169,7 +169,6 @@ final class StatusBarController: NSObject {
         ]
 
         let primary = providerTitle.primary as NSString
-        let separator = "/" as NSString
         let weekly = providerTitle.weekly as NSString
 
         if !showsFiveHourUsage {
@@ -197,15 +196,14 @@ final class StatusBarController: NSObject {
 
         primary.draw(at: NSPoint(x: valueX, y: y), withAttributes: valueAttrs)
         let primaryEndX = valueX + primary.size(withAttributes: valueAttrs).width
-        let separatorX = drawResetText(
+        let afterPrimaryResetX = drawResetText(
             providerTitle.primaryReset,
             x: primaryEndX,
             y: y,
             canvasHeight: canvasHeight,
             attributes: resetAttrs
-        ) + 1
-        separator.draw(at: NSPoint(x: separatorX, y: y), withAttributes: labelAttrs)
-        let weeklyX = separatorX + separator.size(withAttributes: labelAttrs).width + 1
+        )
+        let weeklyX = MenuBarDisplay.drawGroupSeparator(after: afterPrimaryResetX, y: y, attributes: labelAttrs)
         weekly.draw(at: NSPoint(x: weeklyX, y: y), withAttributes: valueAttrs)
         let weeklyEndX = weeklyX + weekly.size(withAttributes: valueAttrs).width
         return drawResetText(
@@ -282,7 +280,7 @@ final class StatusBarController: NSObject {
             canvasHeight: canvasHeight,
             attributes: resetAttrs
         )
-        let weeklyLabelX = afterPrimaryResetX + MenuBarDisplay.version2GroupSpacing
+        let weeklyLabelX = MenuBarDisplay.drawGroupSeparator(after: afterPrimaryResetX, y: y, attributes: labelAttrs)
         weeklyLabel.draw(at: NSPoint(x: weeklyLabelX, y: y), withAttributes: labelAttrs)
         let weeklyX = weeklyLabelX + weeklyLabel.size(withAttributes: labelAttrs).width + MenuBarDisplay.labelValueSpacing
         weekly.draw(at: NSPoint(x: weeklyX, y: y), withAttributes: valueAttrs)
@@ -397,13 +395,14 @@ private enum MenuBarDisplay {
     static let providerIconWidth: CGFloat = 14
     static let metricIconWidth: CGFloat = 14
     static let iconTextSpacing: CGFloat = 4
-    static let version2GroupSpacing: CGFloat = 6
     static let providerSpacing: CGFloat = 8
     static let labelValueSpacing: CGFloat = 3
     static let resetGroupSpacing: CGFloat = 3
     static let resetIconTextSpacing: CGFloat = 1
     static let metricIconPointSize: CGFloat = 12
     static let metricTextPointSize: CGFloat = 12
+    private static let groupSeparator = "|" as NSString
+    private static let separatorPadding: CGFloat = 1
 
     static let labelFont = NSFont.monospacedSystemFont(
         ofSize: metricTextPointSize,
@@ -417,6 +416,15 @@ private enum MenuBarDisplay {
         ofSize: metricTextPointSize - 1,
         weight: .medium
     )
+
+    static func drawGroupSeparator(after x: CGFloat, y: CGFloat, attributes: [NSAttributedString.Key: Any]) -> CGFloat {
+        groupSeparator.draw(at: NSPoint(x: x + separatorPadding, y: y), withAttributes: attributes)
+        return x + groupSeparatorWidth
+    }
+
+    private static var groupSeparatorWidth: CGFloat {
+        groupSeparator.size(withAttributes: [.font: labelFont]).width + 2 * separatorPadding
+    }
 
     static func contentWidth(for title: MenuBarTitle) -> CGFloat {
         let providers = title.providers
@@ -453,8 +461,7 @@ private enum MenuBarDisplay {
             guard showsFiveHourUsage else {
                 return weeklyWidth + weeklyResetWidth
             }
-            let separatorWidth = ("/" as NSString).size(withAttributes: attrsLabel).width
-            return primaryWidth + primaryResetWidth + separatorWidth + weeklyWidth + weeklyResetWidth + 2
+            return primaryWidth + primaryResetWidth + groupSeparatorWidth + weeklyWidth + weeklyResetWidth
         case .version2:
             let weeklyLabelWidth = (provider.weeklyLabel as NSString).size(withAttributes: attrsLabel).width
             guard showsFiveHourUsage else {
@@ -465,7 +472,7 @@ private enum MenuBarDisplay {
                 + labelValueSpacing
                 + primaryWidth
                 + primaryResetWidth
-                + version2GroupSpacing
+                + groupSeparatorWidth
                 + weeklyLabelWidth
                 + labelValueSpacing
                 + weeklyWidth

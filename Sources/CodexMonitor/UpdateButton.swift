@@ -10,20 +10,13 @@ struct UpdateButton: View {
             updater.downloadAndInstall()
         } label: {
             HStack(spacing: 4) {
-                if updater.isDownloading {
-                    Image(systemName: "arrow.down.circle")
-                        .font(.system(size: 10, weight: .semibold))
+                Image(systemName: updater.isDownloading ? "arrow.down.circle" : "arrow.down.circle.fill")
+                    .accessibilityHidden(true)
 
-                    Text("\(Int(updater.downloadProgress * 100))%")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                } else {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 10, weight: .semibold))
-
-                    Text("Update \(version)")
-                        .font(.system(size: 10, weight: .semibold))
-                }
+                Text(updater.isDownloading ? "\(Int(updater.downloadProgress * 100))%" : "Update \(version)")
+                    .fontDesign(updater.isDownloading ? .monospaced : .default)
             }
+            .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(.white)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
